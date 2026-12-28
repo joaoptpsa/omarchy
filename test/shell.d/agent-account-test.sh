@@ -728,6 +728,29 @@ PATH="$remove_bin:$PATH" omarchy-agent-account-remove minimax </dev/null >/dev/n
 [[ $(cat "$test_tmp/opencode-logout") == "auth logout minimax-cn mm-cn" ]] ||
   fail "removing MiniMax logs out a key under any id its usage is read from" "$(cat "$test_tmp/opencode-logout")"
 
+# One of several OpenCode accounts is switched to, or logged out, alone.
+accounts_bin="$test_tmp/opencode-accounts-bin"
+mkdir -p "$accounts_bin"
+cat >"$accounts_bin/opencode" <<SH
+#!/bin/bash
+case "\$1 \$2" in
+"auth export") echo '[{"id":"c-home","integrationID":"opencode","label":"Home","value":{"key":"oc_secret"}},{"id":"c-work","integrationID":"opencode-go","label":"Work","value":{"key":"oc_secret"}}]' ;;
+"auth logout" | "auth switch") echo "\$*" >>"$test_tmp/opencode-accounts" ;;
+esac
+SH
+chmod +x "$accounts_bin/opencode"
+PATH="$accounts_bin:$PATH" omarchy-agent-account-use opencode Work </dev/null >/dev/null 2>&1
+PATH="$accounts_bin:$PATH" omarchy-agent-account-remove --yes --agent opencode c-home </dev/null >/dev/null 2>&1
+PATH="$accounts_bin:$PATH" omarchy-agent-account-use opencode c-home,c-work </dev/null >/dev/null 2>&1
+[[ $(cat "$test_tmp/opencode-accounts") == $'auth switch opencode-go c-work\nauth logout opencode c-home\nauth switch opencode c-home\nauth switch opencode-go c-work' ]] ||
+  fail "an OpenCode account is switched to and removed alone" "$(cat "$test_tmp/opencode-accounts")"
+if PATH="$accounts_bin:$PATH" omarchy-agent-account-use opencode gone </dev/null >/dev/null 2>&1 ||
+  PATH="$accounts_bin:$PATH" omarchy-agent-account-remove --yes --agent opencode gone </dev/null >/dev/null 2>&1 ||
+  grep -q gone "$test_tmp/opencode-accounts"; then
+  fail "an unknown OpenCode account changes nothing"
+fi
+pass "an OpenCode account is switched to and removed alone"
+
 grep -qx 'omarchy.agents showAgent fireworks false' "$OMARCHY_TEST_BAR_LOG" ||
   fail "removing Fireworks hides it, so a key read elsewhere doesn't bring it back" "$(cat "$OMARCHY_TEST_BAR_LOG")"
 

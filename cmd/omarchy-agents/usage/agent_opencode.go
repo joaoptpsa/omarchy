@@ -60,6 +60,37 @@ func opencodeReadAuthKey(path string) string {
 	return ""
 }
 
+// opencodeParseStoreCredential reads a stored credential value as what asks for
+// its meters, or nil, and the metadata a Console session carries.
+func opencodeParseStoreCredential(raw string) (*opencodeCredential, map[string]any) {
+	var val map[string]any
+	if json.Unmarshal([]byte(raw), &val) != nil {
+		return nil, nil
+	}
+	switch val["type"] {
+	case "key":
+		if key := strings.TrimSpace(Str(val["key"])); key != "" {
+			return &opencodeCredential{token: key, url: opencodeAPIBase + opencodeUsagePath, headers: map[string]string{}}, nil
+		}
+	case "oauth":
+		if access := strings.TrimSpace(Str(val["access"])); access != "" {
+			metadata := Obj(val["metadata"])
+			headers := map[string]string{}
+			if org := strings.TrimSpace(Str(metadata["orgID"])); org != "" {
+				headers[opencodeConsoleOrgHdr] = org
+			}
+			expires := Number(val["expires"])
+			return &opencodeCredential{
+				token:   access,
+				url:     opencodeAPIBase + opencodeConsolePath,
+				headers: headers,
+				expired: expires > 0 && expires <= NowMs(),
+			}, metadata
+		}
+	}
+	return nil, nil
+}
+
 func opencodeReadStoreCredentials(dbPath string) ([]string, *opencodeCredential) {
 	if !fileExists(dbPath) {
 		return nil, nil
@@ -71,35 +102,162 @@ func opencodeReadStoreCredentials(dbPath string) ([]string, *opencodeCredential)
 	}
 	var keys []string
 	var console *opencodeCredential
-	nowMs := float64(time.Now().UnixNano()) / 1e6
 	for _, r := range rows {
-		var val map[string]any
-		if json.Unmarshal([]byte(Str(r["value"])), &val) != nil || val == nil {
+		cred, _ := opencodeParseStoreCredential(Str(r["value"]))
+		if cred == nil {
 			continue
 		}
-		if val["type"] == "key" {
-			if k := strings.TrimSpace(Str(val["key"])); k != "" {
-				keys = append(keys, k)
-			}
-		} else if val["type"] == "oauth" && console == nil {
-			if acc := strings.TrimSpace(Str(val["access"])); acc != "" {
-				org := strings.TrimSpace(Str(Obj(val["metadata"])["orgID"]))
-				hdrs := map[string]string{}
-				if org != "" {
-					hdrs[opencodeConsoleOrgHdr] = org
-				}
-				exp := Number(val["expires"])
-				expired := exp > 0 && float64(exp) <= nowMs
-				console = &opencodeCredential{
-					token:   acc,
-					url:     opencodeAPIBase + opencodeConsolePath,
-					headers: hdrs,
-					expired: expired,
-				}
-			}
+		if cred.url == opencodeAPIBase+opencodeUsagePath {
+			keys = append(keys, cred.token)
+		} else if console == nil {
+			console = cred
 		}
 	}
 	return keys, console
+}
+
+// opencodeAccount is one sign-in in opencode's database, active or not. Each
+// integration has an active one of its own, so two can be in use at once.
+type opencodeAccount struct {
+	id, integration, label, email, org string
+	active                             bool
+	credential                         opencodeCredential
+}
+
+func opencodeStoredAccounts(dbPath string) []opencodeAccount {
+	if !fileExists(dbPath) {
+		return nil
+	}
+	q := "SELECT id, integration_id, label, active, value FROM credential WHERE integration_id IN ('opencode-go', 'opencode') ORDER BY time_created, id;"
+	rows, err := sqliteQueryJSON(dbPath, q, sqliteDefaultTimeout)
+	if err != nil {
+		return nil
+	}
+	var accounts []opencodeAccount
+	for _, r := range rows {
+		cred, metadata := opencodeParseStoreCredential(Str(r["value"]))
+		if cred == nil {
+			continue
+		}
+		accounts = append(accounts, opencodeAccount{
+			id:          Str(r["id"]),
+			integration: Str(r["integration_id"]),
+			label:       Str(r["label"]),
+			email:       Str(metadata["email"]),
+			org:         Str(metadata["orgID"]),
+			active:      Number(r["active"]) == 1,
+			credential:  *cred,
+		})
+	}
+	return accounts
+}
+
+// opencodeUnrenewedLimits are the kept limits of a session opencode hasn't
+// renewed: it only renews the one in use, so a lapsed one isn't a sign-in to
+// repeat, only to switch to.
+func opencodeUnrenewedLimits(cred opencodeCredential) opencodeLimits {
+	result := opencodeLimits{authHelp: "OpenCode renews this sign-in when you switch to it."}
+	noPlan := false
+	if cache, _ := NewLimitsCache("opencode", "limits", cred.token); cache != nil {
+		result.setAnswer(cache.Limits, cache.FetchedAt, true)
+		noPlan = cache.Data["noPlan"] == true
+	}
+	if len(result.limits) == 0 && !noPlan {
+		result.usageStatus = "OpenCode limits unavailable"
+	}
+	return result
+}
+
+// opencodePlan is an account line for one Go plan, and the sign-ins on it.
+type opencodePlan struct {
+	entry        map[string]any
+	monthly, org string
+	inUse        map[string]bool // by integration
+}
+
+// opencodeAccounts are the record's accounts: one per Go plan signed in to
+// here. A sign-in without a plan has no meters to tell apart, so it gets none.
+func opencodeAccounts(stored []opencodeAccount, force bool) []map[string]any {
+	var plans []*opencodePlan
+	for _, account := range stored {
+		var limits opencodeLimits
+		if account.credential.expired && !account.active {
+			limits = opencodeUnrenewedLimits(account.credential)
+		} else {
+			limits = opencodeCollectLimits([]opencodeCredential{account.credential}, force)
+		}
+		if len(limits.limits) == 0 && limits.usageStatus == "" {
+			continue
+		}
+		plan := &opencodePlan{
+			entry: AccountEntry(map[string]any{
+				"id": account.id, "label": account.label, "email": account.email, "active": account.active,
+			}, map[string]any{
+				"limits": limits.limits, "live": !limits.stale, "fetchedAtMs": limits.fetchedAt, "retryAdvised": limits.retryAdvised,
+				"usageStatusText": limits.usageStatus, "authHelpText": limits.authHelp,
+			}, limits.tierLabel, nil),
+			org:   account.org,
+			inUse: map[string]bool{account.integration: account.active},
+		}
+		for _, limit := range limits.limits {
+			if limit["label"] == "Monthly" {
+				plan.monthly = Str(limit["resetsAt"])
+			}
+		}
+		if twin := opencodeSamePlan(plans, plan); twin != nil {
+			twin.merge(plan)
+		} else {
+			plans = append(plans, plan)
+		}
+	}
+	if len(plans) < 2 {
+		return nil
+	}
+	// The panel keys a line by its email, which two workspaces can share.
+	emails := map[string]int{}
+	for _, plan := range plans {
+		emails[Str(plan.entry["email"])]++
+	}
+	accounts := make([]map[string]any, 0, len(plans))
+	for _, plan := range plans {
+		if emails[Str(plan.entry["email"])] > 1 {
+			plan.entry["email"] = ""
+		}
+		accounts = append(accounts, plan.entry)
+	}
+	return accounts
+}
+
+// opencodeSamePlan finds the plan another sign-in is on. A key and a Console
+// session can be the same one, and only the session names its workspace: the
+// plan's own monthly reset is what they share.
+func opencodeSamePlan(plans []*opencodePlan, other *opencodePlan) *opencodePlan {
+	for _, plan := range plans {
+		if (other.monthly != "" && other.monthly == plan.monthly) || (other.org != "" && other.org == plan.org) {
+			return plan
+		}
+	}
+	return nil
+}
+
+// merge adds another sign-in on the same plan. The id names both, so switching
+// to it or removing it takes both along, and the plan is in use once it holds
+// the active sign-in of every integration it's signed in to.
+func (p *opencodePlan) merge(other *opencodePlan) {
+	id := Str(p.entry["id"]) + "," + Str(other.entry["id"])
+	for integration, active := range other.inUse {
+		p.inUse[integration] = p.inUse[integration] || active
+	}
+	// The one still signed in speaks for both, then the one with an email.
+	signedIn, otherSignedIn := p.entry["usageStatusText"] == "", other.entry["usageStatusText"] == ""
+	if otherSignedIn != signedIn && otherSignedIn || otherSignedIn == signedIn && p.entry["email"] == "" && other.entry["email"] != "" {
+		p.entry, p.monthly, p.org = other.entry, other.monthly, other.org
+	}
+	inUse := true
+	for _, active := range p.inUse {
+		inUse = inUse && active
+	}
+	p.entry["id"], p.entry["active"] = id, inUse
 }
 
 func opencodeCredentialCandidates() []opencodeCredential {
@@ -210,6 +368,105 @@ func opencodeProbeLimits(cred opencodeCredential) map[string]any {
 	return map[string]any{"ok": true, "limits": limits}
 }
 
+type opencodeLimits struct {
+	limits                           []map[string]any
+	tierLabel, usageStatus, authHelp string
+	retryAdvised, stale              bool
+	fetchedAt                        int64
+}
+
+// setAnswer takes limits as the answer; none at all means no plan to name.
+func (l *opencodeLimits) setAnswer(limits []map[string]any, fetchedAt int64, stale bool) {
+	if len(limits) == 0 {
+		l.limits, l.tierLabel, l.fetchedAt, l.stale = []map[string]any{}, "", 0, false
+		return
+	}
+	l.limits, l.tierLabel, l.fetchedAt, l.stale = limits, "Go", fetchedAt, stale
+}
+
+// opencodeCollectLimits asks with each credential in turn until one answers.
+func opencodeCollectLimits(candidates []opencodeCredential, force bool) opencodeLimits {
+	result := opencodeLimits{limits: []map[string]any{}}
+	type refusedInfo struct {
+		probe     map[string]any
+		fallback  []map[string]any
+		fetchedAt int64
+		expired   bool
+	}
+	var refused *refusedInfo
+	noPlan := false
+	done := false
+
+	for _, cand := range candidates {
+		cache, _ := NewLimitsCache("opencode", "limits", cand.token)
+		fallback := []map[string]any{}
+		var cFetched int64
+		if cache != nil {
+			fallback = cache.Limits
+			cFetched = cache.FetchedAt
+			if cache.Data["noPlan"] == true && !force && cache.YoungerThan(opencodeNoPlanSecs) {
+				noPlan = true
+				continue
+			}
+			if cache.Fresh(force, ProbeMinIntervalSeconds, false) {
+				result.setAnswer(fallback, cFetched, false)
+				done = true
+				break
+			}
+		}
+		probe := opencodeProbeLimits(cand)
+		if probe["ok"] == true {
+			lims := sliceOfMaps(probe["limits"])
+			var savedAt int64
+			if cache != nil {
+				savedAt = cache.Save(lims, true, nil)
+			} else {
+				savedAt = NowMs()
+			}
+			result.setAnswer(lims, savedAt, false)
+			done = true
+			break
+		}
+		if probe["noPlan"] == true {
+			if cache != nil {
+				cache.Save([]map[string]any{}, true, map[string]any{"noPlan": true})
+			}
+			noPlan = true
+			continue
+		}
+		if probe["refused"] == true {
+			exp := cand.expired || (refused != nil && refused.expired)
+			if refused == nil || (len(refused.fallback) == 0 && len(fallback) > 0) {
+				refused = &refusedInfo{probe: probe, fallback: fallback, fetchedAt: cFetched, expired: exp}
+			} else {
+				refused.expired = exp
+			}
+			continue
+		}
+		result.retryAdvised = probe["transport"] == true
+		result.setAnswer(fallback, cFetched, true)
+		if len(fallback) > 0 {
+			result.authHelp = Str(probe["helpText"])
+		} else if !noPlan {
+			result.usageStatus = "OpenCode limits unavailable"
+			result.authHelp = Str(probe["helpText"])
+		}
+		done = true
+		break
+	}
+
+	if !done && !noPlan && refused != nil {
+		result.setAnswer(refused.fallback, refused.fetchedAt, true)
+		result.usageStatus = "Sign-in expired"
+		if refused.expired {
+			result.authHelp = opencodeConsoleExpired
+		} else {
+			result.authHelp = Str(refused.probe["helpText"])
+		}
+	}
+	return result
+}
+
 func collectOpenCode(opts CollectOptions) map[string]any {
 	sources := append([]string{OpenCodeDB()}, PiSessionRoots()...)
 	stats, _ := CachedScan("opencode", sources, ScanMaxAge(opts.Force, opts.LimitsOnly), func() (map[string]any, bool) {
@@ -221,123 +478,33 @@ func collectOpenCode(opts CollectOptions) map[string]any {
 		return st.Snapshot(), piOK && dbOK
 	}, nil)
 
-	limits := []map[string]any{}
-	tierLabel := ""
-	usageStatus := ""
-	authHelp := ""
-	retryAdvised := false
-	stale := false
-	var fetchedAt int64
-	signedIn := false
-
-	candidates := opencodeCredentialCandidates()
-	if len(candidates) > 0 {
-		signedIn = true
-		setAnswer := func(l []map[string]any, fa int64, isStale bool) {
-			limits = l
-			if len(l) > 0 {
-				tierLabel = "Go"
-				stale = isStale
-				fetchedAt = fa
-			} else {
-				tierLabel = ""
-				stale = false
-				fetchedAt = 0
-			}
-		}
-
-		type refusedInfo struct {
-			probe     map[string]any
-			fallback  []map[string]any
-			fetchedAt int64
-			expired   bool
-		}
-		var refused *refusedInfo
-		noPlan := false
-		done := false
-
-		for _, cand := range candidates {
-			cache, _ := NewLimitsCache("opencode", "limits", cand.token)
-			fallback := []map[string]any{}
-			var cFetched int64
-			if cache != nil {
-				fallback = cache.Limits
-				cFetched = cache.FetchedAt
-				if cache.Data["noPlan"] == true && !opts.Force && cache.YoungerThan(opencodeNoPlanSecs) {
-					noPlan = true
-					continue
-				}
-				if cache.Fresh(opts.Force, ProbeMinIntervalSeconds, false) {
-					setAnswer(fallback, cFetched, false)
-					done = true
-					break
-				}
-			}
-			probe := opencodeProbeLimits(cand)
-			if probe["ok"] == true {
-				lims := sliceOfMaps(probe["limits"])
-				var savedAt int64
-				if cache != nil {
-					savedAt = cache.Save(lims, true, nil)
-				} else {
-					savedAt = NowMs()
-				}
-				setAnswer(lims, savedAt, false)
-				done = true
-				break
-			}
-			if probe["noPlan"] == true {
-				if cache != nil {
-					cache.Save([]map[string]any{}, true, map[string]any{"noPlan": true})
-				}
-				noPlan = true
-				continue
-			}
-			if probe["refused"] == true {
-				exp := cand.expired || (refused != nil && refused.expired)
-				if refused == nil || (len(refused.fallback) == 0 && len(fallback) > 0) {
-					refused = &refusedInfo{probe: probe, fallback: fallback, fetchedAt: cFetched, expired: exp}
-				} else {
-					refused.expired = exp
-				}
-				continue
-			}
-			retryAdvised = probe["transport"] == true
-			setAnswer(fallback, cFetched, true)
-			if len(fallback) > 0 {
-				authHelp = Str(probe["helpText"])
-			} else if !noPlan {
-				usageStatus = "OpenCode limits unavailable"
-				authHelp = Str(probe["helpText"])
-			}
-			done = true
-			break
-		}
-
-		if !done && !noPlan && refused != nil {
-			setAnswer(refused.fallback, refused.fetchedAt, true)
-			usageStatus = "Sign-in expired"
-			if refused.expired {
-				authHelp = opencodeConsoleExpired
-			} else {
-				authHelp = Str(refused.probe["helpText"])
-			}
-		}
+	// A lone sign-in is the record itself; several are asked first, so their
+	// answers stand in for the record's own check.
+	stored := opencodeStoredAccounts(OpenCodeDB())
+	var accounts []map[string]any
+	if len(stored) > 1 {
+		accounts = opencodeAccounts(stored, opts.Force)
 	}
+	candidates := opencodeCredentialCandidates()
+	signedIn := len(candidates) > 0
+	answer := opencodeCollectLimits(candidates, opts.Force && len(stored) < 2)
 
 	rec := BaseRecord("opencode", "OpenCode", map[string]any{
-		"ready":           Number(stats["totalPrompts"]) > 0 || len(limits) > 0 || signedIn,
+		"ready":           Number(stats["totalPrompts"]) > 0 || len(answer.limits) > 0 || signedIn,
 		"hasLocalStats":   Number(stats["totalSessions"]) > 0 || Number(stats["totalPrompts"]) > 0 || hasModelUsage(stats),
-		"tierLabel":       tierLabel,
-		"usageStatusText": usageStatus,
-		"authHelpText":    authHelp,
-		"limits":          limits,
-		"limitsStale":     stale,
-		"limitsFetchedAt": fetchedAt,
+		"tierLabel":       answer.tierLabel,
+		"usageStatusText": answer.usageStatus,
+		"authHelpText":    answer.authHelp,
+		"limits":          answer.limits,
+		"limitsStale":     answer.stale,
+		"limitsFetchedAt": answer.fetchedAt,
 	})
 	mergeInto(rec, stats)
-	if retryAdvised {
+	if answer.retryAdvised {
 		rec["retryAdvised"] = true
+	}
+	if len(accounts) > 0 {
+		rec["accounts"] = accounts
 	}
 	return rec
 }
