@@ -54,15 +54,18 @@ if [[ ! $provider =~ ^(agy|claude|codex|copilot|cursor|deepseek|fireworks|grok|m
   exit 1
 fi
 
-# One OpenCode sign-in, by its credential id. Its secrets stay in the pipe.
+# One OpenCode account, by the id the panel lists: a credential's, or those of
+# a key and a session on the same plan. Their secrets stay in the pipe.
 opencode_logout_account() {
-  local integration
-  integration=$(opencode auth export 2>/dev/null | jq -r --arg id "$1" '.[]? | select(.id == $id and .integrationID == ("opencode", "opencode-go")) | .integrationID') || return 1
-  if [[ -z $integration ]]; then
+  local credentials integration id
+  credentials=$(opencode auth export 2>/dev/null | jq -r --arg account "$1" '.[]? | select(.integrationID == ("opencode", "opencode-go")) | select(.id | IN($account | split(",")[])) | "\(.integrationID)\t\(.id)"') || return 1
+  if [[ -z $credentials ]]; then
     echo "OpenCode has no account $1" >&2
     return 1
   fi
-  opencode auth logout "$integration" "$1" >/dev/null 2>&1
+  while IFS=$'\t' read -r integration id; do
+    opencode auth logout "$integration" "$id" </dev/null >/dev/null 2>&1 || return 1
+  done <<<"$credentials"
 }
 
 # Every OpenCode credential under the integrations the agent's usage is read

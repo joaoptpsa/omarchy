@@ -227,9 +227,9 @@ with contextlib.closing(sqlite3.connect(database)) as conn:
 PLANS = {"key-home": (10, 9), "session-home": (10, 9), "session-work": (40, 5), "session-rival": (70, 3)}
 
 
-def sign_in(id, integration, label, active, token, org=""):
+def sign_in(id, integration, label, active, token, org="", expires=3600):
   value = {"type": "key", "key": token} if not org else {
-    "type": "oauth", "access": token, "expires": ms_in(3600), "metadata": {"orgID": org, "email": "me@example.com" if org == "org-home" else "work@example.com"}}
+    "type": "oauth", "access": token, "expires": ms_in(expires), "metadata": {"orgID": org, "email": "me@example.com" if org == "org-home" else "work@example.com"}}
   with contextlib.closing(sqlite3.connect(database)) as conn:
     conn.execute("INSERT INTO credential VALUES (?, ?, ?, ?, ?, (SELECT count(*) FROM credential), 0)", (id, integration, label, json.dumps(value), active))
     conn.commit()
@@ -267,11 +267,18 @@ sign_in("c-work", "opencode", "Work", 0, "session-work", "org-work")
 record = run_main(module, "--force")
 expect("every OpenCode plan is an account with its own limits",
        [[account[key] for key in ("id", "label", "email", "active")] + [account["limits"][0]["percent"]] for account in record["accounts"]],
-       [["c-home", "Home", "me@example.com", True, 0.1], ["c-work", "Work", "work@example.com", False, 0.4]], record)
+       [["c-key,c-home", "Home", "me@example.com", True, 0.1], ["c-work", "Work", "work@example.com", False, 0.4]], record)
 check("each session asks for its own workspace", ("session-work", "org-work") in asked, asked)
 
 sign_in("c-rival", "opencode", "Rival", 0, "session-rival", "org-rival")
 record = run_main(module, "--force")
 expect("workspaces sharing an email stay apart on the panel",
        [account.get("email") or account["id"] for account in record["accounts"]], ["me@example.com", "c-work", "c-rival"], record)
+
+# opencode renews only the session in use, so another lapses unasked.
+sign_in("c-idle", "opencode", "Idle", 0, "session-idle", "org-idle", expires=-60)
+record = run_main(module, "--force")
+expect("a session opencode hasn't renewed is listed, not asked for or called expired",
+       [record["accounts"][-1]["label"], record["accounts"][-1]["usageStatusText"], "session-idle" in [token for token, _ in asked]],
+       ["Idle", "OpenCode limits unavailable", False], record)
 PY

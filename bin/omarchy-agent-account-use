@@ -13,16 +13,19 @@ if [[ ${1:-} == "opencode" ]]; then
     echo "Usage: omarchy-agent-account-use opencode <account>" >&2
     exit 1
   fi
-  account=$(opencode auth export 2>/dev/null | jq -r --arg account "$2" '
+  # The panel's id joins those of a key and a session on the same plan.
+  accounts=$(opencode auth export 2>/dev/null | jq -r --arg account "$2" '
     [.[]? | select(.integrationID == ("opencode", "opencode-go"))]
-    | (map(select(.id == $account)) + map(select(.label == $account)))[0] // empty
-    | "\(.integrationID)\t\(.id)\t\(.label)"')
-  if [[ -z $account ]]; then
+    | (map(select(.id | IN($account | split(",")[]))) | select(length > 0)) // map(select(.label == $account))[:1]
+    | .[] | "\(.integrationID)\t\(.id)\t\(.label)"')
+  if [[ -z $accounts ]]; then
     echo "OpenCode has no account $2" >&2
     exit 1
   fi
-  IFS=$'\t' read -r integration id label <<<"$account"
-  opencode auth switch "$integration" "$id" >/dev/null || exit 1
+  while IFS=$'\t' read -r integration id label; do
+    opencode auth switch "$integration" "$id" </dev/null >/dev/null || exit 1
+  done <<<"$accounts"
+  label=$(tail -n 1 <<<"$accounts" | cut -f3)
   echo "OpenCode now uses $label."
   omarchy-notification-send -u low -g 󰚩 --image "$(omarchy-agent-logo opencode)" "$(omarchy-i18n agents.newSessionsUse OpenCode "$label")"
   omarchy-agent-usage-update --limits-only opencode >/dev/null 2>&1 &

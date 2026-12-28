@@ -771,7 +771,8 @@ SH
 chmod +x "$accounts_bin/opencode"
 PATH="$accounts_bin:$PATH" omarchy-agent-account-use opencode Work </dev/null >/dev/null 2>&1
 PATH="$accounts_bin:$PATH" omarchy-agent-account-remove --yes --agent opencode c-home </dev/null >/dev/null 2>&1
-[[ $(cat "$test_tmp/opencode-accounts") == $'auth switch opencode-go c-work\nauth logout opencode c-home' ]] ||
+PATH="$accounts_bin:$PATH" omarchy-agent-account-use opencode c-home,c-work </dev/null >/dev/null 2>&1
+[[ $(cat "$test_tmp/opencode-accounts") == $'auth switch opencode-go c-work\nauth logout opencode c-home\nauth switch opencode c-home\nauth switch opencode-go c-work' ]] ||
   fail "an OpenCode account is switched to and removed alone" "$(cat "$test_tmp/opencode-accounts")"
 if PATH="$accounts_bin:$PATH" omarchy-agent-account-use opencode gone </dev/null >/dev/null 2>&1 ||
   PATH="$accounts_bin:$PATH" omarchy-agent-account-remove --yes --agent opencode gone </dev/null >/dev/null 2>&1 ||

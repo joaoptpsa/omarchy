@@ -242,12 +242,26 @@ def stored_accounts(db):
   return accounts
 
 
+def unrenewed_limits(credential):
+  """The kept limits of a session opencode hasn't renewed: it only renews the
+  one in use, so a lapsed one isn't a sign-in to repeat, only to switch to."""
+  limits, fetched_at = LimitsCache(AGENT_ID, credential.token).kept()
+  return {
+    "limits": limits, "tierLabel": "Go" if limits else "", "stale": True, "fetchedAtMs": fetched_at,
+    "usageStatusText": "" if limits else "OpenCode limits unavailable",
+    "authHelpText": "OpenCode renews this sign-in when you switch to it.",
+  }
+
+
 def account_limits(stored, force):
   """The record's `accounts`: one per Go plan signed in to here. A sign-in
   without a plan has no meters to tell apart, so it gets none."""
   entries = []
   for account in stored:
-    limits = collect_limits(force, [account["credential"]])
+    if account["credential"].expired and not account["active"]:
+      limits = unrenewed_limits(account["credential"])
+    else:
+      limits = collect_limits(force, [account["credential"]])
     if not limits["limits"] and not limits["usageStatusText"]:
       continue
     entry = account_entry(account, {**limits, "live": not limits["stale"]}, limits["tierLabel"])
@@ -258,11 +272,13 @@ def account_limits(stored, force):
     if twin is None:
       entries.append([entry, monthly, account["org"]])
       continue
-    active = entry["active"] or twin[0]["active"]
+    # Its id names both, so switching to it or removing it takes both along,
+    # and it's only in use once both are.
+    both = {"id": twin[0]["id"] + "," + entry["id"], "active": twin[0]["active"] and entry["active"]}
     # The one still signed in speaks for both, then the one with an email.
     if (not entry["usageStatusText"], bool(entry["email"])) > (not twin[0]["usageStatusText"], bool(twin[0]["email"])):
       twin[:] = [entry, monthly, account["org"]]
-    twin[0]["active"] = active
+    twin[0].update(both)
   accounts = [entry for entry, _, _ in entries]
   # The panel keys a line by its email, which two workspaces can share.
   emails = [account["email"] for account in accounts]
