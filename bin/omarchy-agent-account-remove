@@ -54,6 +54,17 @@ if [[ ! $provider =~ ^(agy|claude|codex|copilot|cursor|deepseek|fireworks|grok|m
   exit 1
 fi
 
+# One OpenCode sign-in, by its credential id. Its secrets stay in the pipe.
+opencode_logout_account() {
+  local integration
+  integration=$(opencode auth export 2>/dev/null | jq -r --arg id "$1" '.[]? | select(.id == $id and .integrationID == ("opencode", "opencode-go")) | .integrationID') || return 1
+  if [[ -z $integration ]]; then
+    echo "OpenCode has no account $1" >&2
+    return 1
+  fi
+  opencode auth logout "$integration" "$1" >/dev/null 2>&1
+}
+
 # Every OpenCode credential under the integrations the agent's usage is read
 # from, as `omarchy agent account add` saves a key there. The export carries
 # the secrets, which stay in the pipe.
@@ -103,7 +114,15 @@ copilot)
   ;;
 fireworks) opencode_logout fireworks-ai || exit 1 ;;
 minimax) opencode_logout minimax minimax-cn minimax-coding-plan minimax-cn-coding-plan || exit 1 ;;
-opencode) opencode_logout opencode opencode-go || exit 1 ;;
+opencode)
+  if [[ -n ${2:-} ]]; then
+    # The panel names an account only when there are several, so others stay.
+    opencode_logout_account "$2" || exit 1
+    hides=false
+  else
+    opencode_logout opencode opencode-go || exit 1
+  fi
+  ;;
 zai) opencode_logout zai zhipuai || exit 1 ;;
 *) opencode_logout "$provider" || exit 1 ;;
 esac
