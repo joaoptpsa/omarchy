@@ -233,6 +233,7 @@ def stored_accounts(db):
       continue
     accounts.append({
       "id": credential_id,
+      "integration": integration,
       "label": label or credential_id,
       "email": str(metadata.get("email") or ""),
       "org": str(metadata.get("orgID") or ""),
@@ -245,10 +246,12 @@ def stored_accounts(db):
 def unrenewed_limits(credential):
   """The kept limits of a session opencode hasn't renewed: it only renews the
   one in use, so a lapsed one isn't a sign-in to repeat, only to switch to."""
-  limits, fetched_at = LimitsCache(AGENT_ID, credential.token).kept()
+  cache = LimitsCache(AGENT_ID, credential.token)
+  limits, fetched_at = cache.kept()
+  no_plan = cache.data.get("noPlan") is True
   return {
     "limits": limits, "tierLabel": "Go" if limits else "", "stale": True, "fetchedAtMs": fetched_at,
-    "usageStatusText": "" if limits else "OpenCode limits unavailable",
+    "usageStatusText": "" if limits or no_plan else "OpenCode limits unavailable",
     "authHelpText": "OpenCode renews this sign-in when you switch to it.",
   }
 
@@ -270,16 +273,19 @@ def account_limits(stored, force):
     monthly = next((limit["resetsAt"] for limit in entry["limits"] if limit["label"] == "Monthly"), "")
     twin = next((e for e in entries if (monthly and monthly == e[1]) or (account["org"] and account["org"] == e[2])), None)
     if twin is None:
-      entries.append([entry, monthly, account["org"]])
+      entries.append([entry, monthly, account["org"], {account["integration"]: entry["active"]}])
       continue
-    # Its id names both, so switching to it or removing it takes both along,
-    # and it's only in use once both are.
-    both = {"id": twin[0]["id"] + "," + entry["id"], "active": twin[0]["active"] and entry["active"]}
+    # Its id names both, so switching to it or removing it takes both along.
+    # Each integration has one active sign-in, so the plan is in use once it
+    # holds that one in every integration it's signed in to.
+    in_use = twin[3]
+    in_use[account["integration"]] = in_use.get(account["integration"], False) or entry["active"]
+    both = {"id": twin[0]["id"] + "," + entry["id"], "active": all(in_use.values())}
     # The one still signed in speaks for both, then the one with an email.
     if (not entry["usageStatusText"], bool(entry["email"])) > (not twin[0]["usageStatusText"], bool(twin[0]["email"])):
-      twin[:] = [entry, monthly, account["org"]]
+      twin[:3] = [entry, monthly, account["org"]]
     twin[0].update(both)
-  accounts = [entry for entry, _, _ in entries]
+  accounts = [entry for entry, *_ in entries]
   # The panel keys a line by its email, which two workspaces can share.
   emails = [account["email"] for account in accounts]
   for account in accounts:

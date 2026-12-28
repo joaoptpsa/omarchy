@@ -275,6 +275,12 @@ record = run_main(module, "--force")
 expect("workspaces sharing an email stay apart on the panel",
        [account.get("email") or account["id"] for account in record["accounts"]], ["me@example.com", "c-work", "c-rival"], record)
 
+# Signing in to a workspace again leaves two sessions, one of them active.
+sign_in("c-again", "opencode", "Home again", 0, "session-home", "org-home")
+record = run_main(module, "--force")
+expect("a plan signed in to twice is one account, in use through either",
+       [[account["id"], account["active"]] for account in record["accounts"]][0], ["c-key,c-home,c-again", True], record)
+
 # opencode renews only the session in use, so another lapses unasked.
 sign_in("c-idle", "opencode", "Idle", 0, "session-idle", "org-idle", expires=-60)
 record = run_main(module, "--force")
