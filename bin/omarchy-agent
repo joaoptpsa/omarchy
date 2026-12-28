@@ -178,6 +178,9 @@ if [[ -n $account_override && $check_only != "true" ]]; then
         omarchy-agent-account-use "$agent" "$account_override" >/dev/null || exit 1
       fi
       ;;
+    opencode)
+      omarchy-agent-account-use opencode "$account_override" >/dev/null || exit 1
+      ;;
   esac
 fi
 

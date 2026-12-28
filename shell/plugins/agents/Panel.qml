@@ -3144,7 +3144,8 @@ Panel {
         MouseArea {
           id: accountNameMouse
           anchors.fill: parent
-          enabled: !!section.account
+          // OpenCode has no way to rename a sign-in it keeps.
+          enabled: !!section.account && section.provider.providerId !== "opencode"
           hoverEnabled: true
           cursorShape: Qt.IBeamCursor
           onClicked: section.startRename()
