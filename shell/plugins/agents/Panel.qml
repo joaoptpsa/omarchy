@@ -1827,6 +1827,9 @@ Panel {
     var phrases = []
     if (week > 0) phrases.push(Commons.I18n.tn("agents.tokensThisWeek", week).arg(usage.formatTokenCount(week)))
     if (today > 0) phrases.push(Commons.I18n.tn("agents.tokensToday", today).arg(usage.formatTokenCount(today)))
+    var recentDates = usage.recentDateStrings()
+    var yesterday = byDay[recentDates[recentDates.length - 2]] || 0
+    if (yesterday > 0) phrases.push(Commons.I18n.tn("agents.tokensYesterday", yesterday).arg(usage.formatTokenCount(yesterday)))
     var topModel = ""
     for (var model in byModel) if (topModel === "" || byModel[model] > byModel[topModel]) topModel = model
     if (topModel !== "" && byModel[topModel] > 0) phrases.push(Commons.I18n.t("agents.mostlyModel").arg(topModel))
