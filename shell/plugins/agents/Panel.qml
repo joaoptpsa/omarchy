@@ -155,6 +155,8 @@ Panel {
     var rows = []
     var hero = []
     if (instructionsShown) hero.push({ kind: "instructions", index: 0 })
+    if (statsButtonShown) hero.push({ kind: "stats", index: 0 })
+    if (statsShown) return [hero]
     if (addButtonShown) hero.push({ kind: "add", index: 0 })
     if (hero.length > 0) rows.push(hero)
     if (picking) {
@@ -1355,6 +1357,7 @@ Panel {
     if (!target) refreshNow()
     else if (target.kind === "add") addStage !== "" ? cancelAdd() : addAccount()
     else if (target.kind === "instructions") editInstructions()
+    else if (target.kind === "stats") statsShown = !statsShown
     else if (target.kind === "choice") chooseAddProvider(target.index)
     else if (target.kind === "ownModel") chooseOwnModel(target.index)
     else if (target.kind === "pasteCode") openPasteField()
@@ -1865,6 +1868,9 @@ Panel {
     var phrases = []
     if (week > 0) phrases.push(Commons.I18n.tn("agents.tokensThisWeek", week).arg(usage.formatTokenCount(week)))
     if (today > 0) phrases.push(Commons.I18n.tn("agents.tokensToday", today).arg(usage.formatTokenCount(today)))
+    var recentDates = usage.recentDateStrings()
+    var yesterday = byDay[recentDates[recentDates.length - 2]] || 0
+    if (yesterday > 0) phrases.push(Commons.I18n.tn("agents.tokensYesterday", yesterday).arg(usage.formatTokenCount(yesterday)))
     var topModel = ""
     for (var model in byModel) if (topModel === "" || byModel[model] > byModel[topModel]) topModel = model
     if (topModel !== "" && byModel[topModel] > 0) phrases.push(Commons.I18n.t("agents.mostlyModel").arg(topModel))
@@ -1875,12 +1881,62 @@ Panel {
     if (sessions > 0) phrases.push(Commons.I18n.tn("agents.sessionsToday", sessions).arg(Commons.I18n.formatNumber(sessions)))
     return phrases
   }
+  // ------------------------------------------------------------------ stats
+  //
+  // A day of the last week at a time, picked with Left and Right or a click,
+  // with what each agent used that day.
+
+  property bool statsShown: false
+  property int statsDaysAgo: 0
+  readonly property bool statsButtonShown: addStage === "" && !blankSlate
+
+  // The last seven days, oldest first, each with its total and the agents
+  // that used tokens that day, busiest first. nowMs moves it past midnight.
+  readonly property var statsDays: {
+    var rev = usage.dataRevision
+    var now = nowMs
+    var providers = usage.enabledProviders
+    return usage.recentDateStrings().map(function(date) {
+      var agents = []
+      var total = 0
+      for (var i = 0; i < providers.length; i++) {
+        var day = (providers[i].recentDays || []).find(function(d) { return d.date === date })
+        var tokens = day ? Number(day.messageCount) || 0 : 0
+        if (tokens <= 0) continue
+        agents.push({ provider: providers[i], tokens: tokens })
+        total += tokens
+      }
+      agents.sort(function(a, b) { return b.tokens - a.tokens })
+      return { date: date, total: total, agents: agents }
+    })
+  }
+  readonly property int statsIndex: statsDays.length - 1 - statsDaysAgo
+  readonly property var statsDay: statsDays[statsIndex]
+  readonly property string statsHeading: {
+    var tokens = usage.formatTokenCount(statsDay.total)
+    if (statsDaysAgo === 0) return Commons.I18n.tn("agents.tokensToday", statsDay.total).arg(tokens)
+    if (statsDaysAgo === 1) return Commons.I18n.tn("agents.tokensYesterday", statsDay.total).arg(tokens)
+    return Commons.I18n.tn("agents.tokensOnDay", statsDay.total).arg(tokens).arg(dayName(statsDay.date))
+  }
+
+  function moveStatsDay(dx) {
+    statsDaysAgo = clamp(statsDaysAgo - dx, 0, statsDays.length - 1)
+  }
+
+  onStatsShownChanged: {
+    statsDaysAgo = 0
+    phraseSwap.stop()
+    if (hero) hero.metaOpacity = 1.0
+    if (panelFlick) panelFlick.contentY = 0
+    resetKeys()
+  }
+
   property int phraseIndex: 0
   // Every record that lands rebuilds the phrases, and opening the panel
   // refreshes each agent in turn. Indexing the live list would swap the line
   // on each of those, so the hero holds what it shows until the next fade.
   property string shownPhrase: ""
-  readonly property string heroPhrase: !indexShown
+  readonly property string heroPhrase: statsShown ? statsHeading : !indexShown
     ? addHeading
     : (shownPhrase !== "" ? shownPhrase : Commons.I18n.t("agents.letsMakeSomethingCool"))
 
@@ -1898,10 +1954,10 @@ Panel {
     function onStringsChanged() { Qt.callLater(root.showPhrase) }
   }
 
-  function dayName(date) {
+  function dayName(date, format) {
     var parsed = new Date(String(date || "") + "T00:00:00")
     if (isNaN(parsed.getTime())) return String(date || "")
-    return Qt.locale(Commons.I18n.formatLocale).dayName([7, 1, 2, 3, 4, 5, 6][parsed.getDay()])
+    return Qt.locale(Commons.I18n.formatLocale).dayName([7, 1, 2, 3, 4, 5, 6][parsed.getDay()], format === undefined ? Locale.LongFormat : format)
   }
 
   // Only speaks up when the numbers cover more than this machine.
@@ -1948,7 +2004,7 @@ Panel {
       && !localSettingUp(localModelState(line.localModel))
   })
   readonly property bool blankSlate: usage.enabledProviders.length === 0 && !anySignedIn && !hasIndexLocalModel
-  readonly property bool indexShown: addStage === "" && !blankSlate
+  readonly property bool indexShown: addStage === "" && !blankSlate && !statsShown
   // Choosing a provider: asked for with the +, or simply what the panel is
   // while nothing is set up. It's derived rather than switched into, so
   // records that load a moment after the panel opens take its place.
@@ -1957,7 +2013,7 @@ Panel {
   // nothing to go back to until an agent is chosen.
   readonly property bool addButtonShown: !blankSlate || !picking
   // Beside the + on the main list: the instructions every agent follows.
-  readonly property bool instructionsShown: addButtonShown && addStage === ""
+  readonly property bool instructionsShown: addButtonShown && addStage === "" && !statsShown
 
   function editInstructions() {
     root.close()
@@ -2010,6 +2066,7 @@ Panel {
     makesOpenIndex = -1
   } else {
     deleteTarget = null
+    statsShown = false
     if (addStage !== "running") {
       addStage = ""
       addProvider = ""
@@ -2215,7 +2272,8 @@ Panel {
       onMoveRequested: function(dx, dy) {
         // Naming has its own field; there the arrows scroll. Signing in walks
         // its links, and a code field takes its own keys once it's open.
-        if (root.addStage === "" || root.addStage === "running" || root.addStage === "more" || root.picking) root.moveKey(dx, dy)
+        if (root.statsShown && dx !== 0) root.moveStatsDay(dx)
+        else if (!root.statsShown && (root.addStage === "" || root.addStage === "running" || root.addStage === "more" || root.picking)) root.moveKey(dx, dy)
         else if (dy !== 0)
           panelFlick.contentY = root.clamp(panelFlick.contentY + dy * Style.space(56), 0,
                                            Math.max(0, panelFlick.contentHeight - panelFlick.height))
@@ -2228,12 +2286,14 @@ Panel {
       onActivateRequested: root.activateSelection()
       onCloseRequested: {
         if (root.dragIndex >= 0) root.settleProviderDrag(true)
+        else if (root.statsShown) root.statsShown = false
         else if (root.addStage !== "") root.cancelAdd()
         else root.close()
       }
       onTabRequested: function(direction) { root.switchPanel(direction) }
       onTextKey: function(t) {
         if (t === "r" || t === "R") root.refreshNow()
+        else if (root.statsButtonShown && (t === "s" || t === "S")) root.statsShown = !root.statsShown
         else if (root.indexShown && t >= "1" && t <= "9" && Number(t) <= root.providers.length) { root.pointerActive = false; root.pointAtProvider(Number(t) - 1) }
       }
 
@@ -2322,8 +2382,20 @@ Panel {
                 }
 
                 HeroButton {
+                  id: statsButton
+                  visible: root.statsButtonShown
+                  hasCursor: root.hasKey("stats")
+                  onHasCursorChanged: if (hasCursor) root.revealItem(statsButton)
+                  fontFamily: root.fontFamily
+                  onHovered: root.hoverAt("stats")
+                  glyph: root.statsShown ? "󰅖" : "󰄨"
+                  tooltip: root.statsShown ? Commons.I18n.t("agents.backToLimits") : Commons.I18n.t("agents.stats")
+                  onClicked: root.statsShown = !root.statsShown
+                }
+
+                HeroButton {
                   id: addButton
-                  visible: root.addButtonShown
+                  visible: root.addButtonShown && !root.statsShown
                   hasCursor: root.hasKey("add")
                   onHasCursorChanged: if (hasCursor) root.revealItem(addButton)
                   fontFamily: root.fontFamily
@@ -2339,7 +2411,7 @@ Panel {
 
           Loader {
             id: addViewLoader
-            active: !root.indexShown
+            active: !root.indexShown && !root.statsShown
             visible: active
             width: column.width
             sourceComponent: Component {
@@ -2347,6 +2419,13 @@ Panel {
                 visible: !root.indexShown
               }
             }
+          }
+
+          Loader {
+            active: root.statsShown
+            visible: active
+            width: column.width
+            sourceComponent: Component { StatsView {} }
           }
 
           Repeater {
@@ -2414,6 +2493,125 @@ Panel {
             horizontalAlignment: Text.AlignHCenter
             elide: Text.ElideRight
           }
+        }
+      }
+    }
+  }
+
+  // The last week's tokens, in place of the list: a bar for each day, and
+  // the picked day's agents under them.
+  component StatsView: Column {
+    id: stats
+    spacing: Style.space(16)
+    readonly property real busiest: Math.max.apply(null, root.statsDays.map(function(day) { return day.total }))
+
+    Row {
+      id: statsBars
+      width: parent.width
+      spacing: Style.space(8)
+
+      Repeater {
+        model: root.statsDays.length
+
+        Item {
+          id: statsBar
+          required property int index
+          readonly property var day: root.statsDays[index]
+          readonly property bool picked: index === root.statsIndex
+          width: (statsBars.width - statsBars.spacing * (root.statsDays.length - 1)) / root.statsDays.length
+          height: Style.space(100)
+
+          Rectangle {
+            anchors.bottom: statsBarLabel.top
+            anchors.bottomMargin: Style.space(6)
+            width: parent.width
+            readonly property real tallest: parent.height - statsBarLabel.height - Style.space(6)
+            height: Math.max(Style.space(3), stats.busiest > 0 ? tallest * statsBar.day.total / stats.busiest : 0)
+            radius: Math.min(Style.cornerRadius, height / 2)
+            color: statsBar.picked ? Commons.Color.accent
+              : statsBarMouse.containsMouse ? root.foreground
+              : statsBar.day.total > 0 ? root.dim : root.track
+          }
+
+          Text {
+            id: statsBarLabel
+            anchors.bottom: parent.bottom
+            width: parent.width
+            horizontalAlignment: Text.AlignHCenter
+            textFormat: Text.PlainText
+            text: root.dayName(statsBar.day.date, Locale.ShortFormat)
+            color: statsBar.picked ? Commons.Color.accent : root.dim
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.caption
+            elide: Text.ElideRight
+          }
+
+          MouseArea {
+            id: statsBarMouse
+            anchors.fill: parent
+            hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor
+            onClicked: root.statsDaysAgo = root.statsDays.length - 1 - statsBar.index
+          }
+        }
+      }
+    }
+
+    PanelSeparator {
+      visible: root.statsDay.agents.length > 0
+      foreground: root.foreground
+    }
+
+    Repeater {
+      model: root.statsDay.agents
+
+      Item {
+        id: statsAgent
+        required property var modelData
+        width: stats.width
+        implicitHeight: Math.max(statsAgentMark.height, statsAgentName.implicitHeight)
+
+        ProviderIcon {
+          id: statsAgentMark
+          anchors.left: parent.left
+          anchors.verticalCenter: parent.verticalCenter
+          provider: statsAgent.modelData.provider
+        }
+
+        Text {
+          id: statsAgentName
+          anchors.left: statsAgentMark.right
+          anchors.leftMargin: Style.space(10)
+          anchors.verticalCenter: parent.verticalCenter
+          width: parent.width * root.labelColumnRatio - statsAgentMark.width
+          textFormat: Text.PlainText
+          text: statsAgent.modelData.provider.providerName
+          color: root.foreground
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.bodySmall
+          elide: Text.ElideRight
+        }
+
+        Meter {
+          anchors.left: statsAgentName.right
+          anchors.leftMargin: Style.space(10)
+          anchors.right: statsAgentTokens.left
+          anchors.rightMargin: Style.space(20)
+          anchors.verticalCenter: parent.verticalCenter
+          value: statsAgent.modelData.tokens / root.statsDay.total
+        }
+
+        Text {
+          id: statsAgentTokens
+          anchors.right: parent.right
+          anchors.verticalCenter: parent.verticalCenter
+          width: Math.max(root.valueColumnWidth, implicitWidth)
+          horizontalAlignment: Text.AlignRight
+          textFormat: Text.PlainText
+          text: usage.formatTokenCount(statsAgent.modelData.tokens)
+          color: root.dim
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.bodySmall
         }
       }
     }

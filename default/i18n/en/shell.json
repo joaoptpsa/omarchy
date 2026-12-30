@@ -119,6 +119,11 @@
   "agents.tierPrepaid": "Prepaid",
   "agents.setUpTitle": "Set up your agent",
   "agents.title": "Agents",
+  "agents.stats": "Stats",
+  "agents.tokensOnDay": {
+    "one": "%1 token on %2",
+    "other": "%1 tokens on %2"
+  },
   "agents.tokensThisWeek": {
     "one": "%1 token this week",
     "other": "%1 tokens this week"
@@ -126,6 +131,10 @@
   "agents.tokensToday": {
     "one": "%1 token today",
     "other": "%1 tokens today"
+  },
+  "agents.tokensYesterday": {
+    "one": "%1 token yesterday",
+    "other": "%1 tokens yesterday"
   },
   "agents.unknownModel": "Unknown",
   "agents.waitingForAuth": "Waiting for auth",
