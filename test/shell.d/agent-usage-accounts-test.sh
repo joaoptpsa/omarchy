@@ -210,3 +210,81 @@ sys.exit(sorted(shell) != sorted(f.DEVELOPER_PREFIXES) or "MISE_DATA_DIR" in os.
 else
   fail "both sandboxes drop the same developer variables, mise's included"
 fi
+
+# ----------------------------------------------------------------- opencode
+
+# opencode keeps several sign-ins itself, active or not.
+python3 - <<'PY'
+from agent_usage_fixtures import *
+import sqlite3
+
+sandbox()
+database = opencode_db()
+with contextlib.closing(sqlite3.connect(database)) as conn:
+  conn.execute("CREATE TABLE IF NOT EXISTS credential (id TEXT, integration_id TEXT, label TEXT, value TEXT, active INTEGER, time_created INTEGER, time_updated INTEGER)")
+  conn.commit()
+
+PLANS = {"key-home": (10, 9), "session-home": (10, 9), "session-work": (40, 5), "session-rival": (70, 3)}
+
+
+def sign_in(id, integration, label, active, token, org="", expires=3600):
+  value = {"type": "key", "key": token} if not org else {
+    "type": "oauth", "access": token, "expires": ms_in(expires), "metadata": {"orgID": org, "email": "me@example.com" if org == "org-home" else "work@example.com"}}
+  with contextlib.closing(sqlite3.connect(database)) as conn:
+    conn.execute("INSERT INTO credential VALUES (?, ?, ?, ?, ?, (SELECT count(*) FROM credential), 0)", (id, integration, label, json.dumps(value), active))
+    conn.commit()
+
+
+RESETS = {day: iso_in(day * 86400) for day in (3, 5, 9)}
+
+
+def usage(token):
+  percent, day = PLANS[token]
+  return {"usage": {name: {"status": "ok", "percent": percent, "resetsAt": RESETS[day]} for name in ("rolling", "weekly", "monthly")}}
+
+
+module = load_collector("opencode")
+asked = []
+
+
+def open_usage(request, *args, **kwargs):
+  token = request.get_header("Authorization").removeprefix("Bearer ")
+  asked.append((token, request.get_header("X-opencode-org-id")))
+  return usage(token)
+
+
+module.open_json = open_usage
+
+sign_in("c-key", "opencode-go", "Key", 1, "key-home")
+record = run_main(module, "--force")
+expect("one OpenCode sign-in lists no accounts", ["accounts" in record, record["limits"][0]["percent"]], [False, 0.1], record)
+
+sign_in("c-home", "opencode", "Home", 1, "session-home", "org-home")
+record = run_main(module, "--force")
+expect("a key and a session on the same plan are one account", "accounts" in record, False, record)
+
+sign_in("c-work", "opencode", "Work", 0, "session-work", "org-work")
+record = run_main(module, "--force")
+expect("every OpenCode plan is an account with its own limits",
+       [[account[key] for key in ("id", "label", "email", "active")] + [account["limits"][0]["percent"]] for account in record["accounts"]],
+       [["c-key,c-home", "Home", "me@example.com", True, 0.1], ["c-work", "Work", "work@example.com", False, 0.4]], record)
+check("each session asks for its own workspace", ("session-work", "org-work") in asked, asked)
+
+sign_in("c-rival", "opencode", "Rival", 0, "session-rival", "org-rival")
+record = run_main(module, "--force")
+expect("workspaces sharing an email stay apart on the panel",
+       [account.get("email") or account["id"] for account in record["accounts"]], ["me@example.com", "c-work", "c-rival"], record)
+
+# Signing in to a workspace again leaves two sessions, one of them active.
+sign_in("c-again", "opencode", "Home again", 0, "session-home", "org-home")
+record = run_main(module, "--force")
+expect("a plan signed in to twice is one account, in use through either",
+       [[account["id"], account["active"]] for account in record["accounts"]][0], ["c-key,c-home,c-again", True], record)
+
+# opencode renews only the session in use, so another lapses unasked.
+sign_in("c-idle", "opencode", "Idle", 0, "session-idle", "org-idle", expires=-60)
+record = run_main(module, "--force")
+expect("a session opencode hasn't renewed is listed, not asked for or called expired",
+       [record["accounts"][-1]["label"], record["accounts"][-1]["usageStatusText"], "session-idle" in [token for token, _ in asked]],
+       ["Idle", "OpenCode limits unavailable", False], record)
+PY

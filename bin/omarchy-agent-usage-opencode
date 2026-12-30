@@ -13,6 +13,7 @@ reads the JSON this prints.
 """
 
 import argparse
+import contextlib
 import json
 import math
 import os
@@ -31,6 +32,7 @@ from collectors import (  # noqa: E402
   HttpError,
   LimitsCache,
   Stats,
+  account_entry,
   base_record,
   cache_root,  # noqa: F401 - the tests reach the cache through it
   cached_scan,
@@ -157,6 +159,28 @@ def pi_agent_dir():
   return Path(os.path.expanduser(configured)) if configured else Path.home() / ".pi" / "agent"
 
 
+def parse_store_credential(raw):
+  """A stored credential value as the Credential it asks with, or None, and
+  the metadata a Console session carries."""
+  try:
+    value = json.loads(raw)
+  except Exception:
+    # Not JSON, or nested past the parser's depth: skip this row alone.
+    return None, {}
+  if not isinstance(value, dict):
+    return None, {}
+  if value.get("type") == "key" and str(value.get("key") or "").strip():
+    return Credential(str(value["key"]).strip(), API_BASE_URL + USAGE_PATH, {}), {}
+  if value.get("type") == "oauth" and str(value.get("access") or "").strip():
+    # Console traffic is scoped to a workspace, and a wrong one is a hard
+    # 403, so the header only goes out when the id is there.
+    metadata = value.get("metadata") if isinstance(value.get("metadata"), dict) else {}
+    org = str(metadata.get("orgID") or "").strip()
+    expired = 0 < number(value.get("expires")) <= time.time() * 1000
+    return Credential(str(value["access"]).strip(), API_BASE_URL + CONSOLE_USAGE_PATH, {CONSOLE_ORG_HEADER: org} if org else {}, expired), metadata
+  return None, {}
+
+
 def read_store_credentials(db):
   """The active credentials opencode V2 keeps in its database: Go keys, and
   the Console session it signs the opencode integration in with."""
@@ -178,23 +202,96 @@ def read_store_credentials(db):
   finally:
     conn.close()
   for _, raw in rows:
-    try:
-      value = json.loads(raw)
-    except Exception:
-      # Not JSON, or nested past the parser's depth: skip this row alone.
+    credential, _ = parse_store_credential(raw)
+    if credential is None:
       continue
-    if not isinstance(value, dict):
-      continue
-    if value.get("type") == "key" and str(value.get("key") or "").strip():
-      keys.append(str(value["key"]).strip())
-    elif value.get("type") == "oauth" and console is None and str(value.get("access") or "").strip():
-      # Console traffic is scoped to a workspace, and a wrong one is a hard
-      # 403, so the header only goes out when the id is there.
-      metadata = value.get("metadata")
-      org = str(metadata.get("orgID") or "").strip() if isinstance(metadata, dict) else ""
-      expired = 0 < number(value.get("expires")) <= time.time() * 1000
-      console = Credential(str(value["access"]).strip(), API_BASE_URL + CONSOLE_USAGE_PATH, {CONSOLE_ORG_HEADER: org} if org else {}, expired)
+    if credential.url == API_BASE_URL + USAGE_PATH:
+      keys.append(credential.token)
+    elif console is None:
+      console = credential
   return keys, console
+
+
+def stored_accounts(db):
+  """Every OpenCode sign-in in opencode's database, active or not, as a
+  registered account with the `credential` that asks for its meters. Each
+  integration has an active one of its own, so two accounts can be in use."""
+  if not db.is_file():
+    return []
+  try:
+    with contextlib.closing(sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True, timeout=2)) as conn:
+      rows = conn.execute(
+        "SELECT id, integration_id, label, active, value FROM credential WHERE integration_id IN ('opencode-go', 'opencode')"
+        " ORDER BY time_created, id"
+      ).fetchall()
+  except sqlite3.Error:
+    return []
+  accounts = []
+  for credential_id, integration, label, active, raw in rows:
+    credential, metadata = parse_store_credential(raw)
+    if credential is None:
+      continue
+    accounts.append({
+      "id": credential_id,
+      "integration": integration,
+      "label": label or credential_id,
+      "email": str(metadata.get("email") or ""),
+      "org": str(metadata.get("orgID") or ""),
+      "active": active == 1,
+      "credential": credential,
+    })
+  return accounts
+
+
+def unrenewed_limits(credential):
+  """The kept limits of a session opencode hasn't renewed: it only renews the
+  one in use, so a lapsed one isn't a sign-in to repeat, only to switch to."""
+  cache = LimitsCache(AGENT_ID, credential.token)
+  limits, fetched_at = cache.kept()
+  no_plan = cache.data.get("noPlan") is True
+  return {
+    "limits": limits, "tierLabel": "Go" if limits else "", "stale": True, "fetchedAtMs": fetched_at,
+    "usageStatusText": "" if limits or no_plan else "OpenCode limits unavailable",
+    "authHelpText": "OpenCode renews this sign-in when you switch to it.",
+  }
+
+
+def account_limits(stored, force):
+  """The record's `accounts`: one per Go plan signed in to here. A sign-in
+  without a plan has no meters to tell apart, so it gets none."""
+  entries = []
+  for account in stored:
+    if account["credential"].expired and not account["active"]:
+      limits = unrenewed_limits(account["credential"])
+    else:
+      limits = collect_limits(force, [account["credential"]])
+    if not limits["limits"] and not limits["usageStatusText"]:
+      continue
+    entry = account_entry(account, {**limits, "live": not limits["stale"]}, limits["tierLabel"])
+    # A key and a Console session can be the same plan, and only the session
+    # names its workspace: the plan's own monthly reset is what they share.
+    monthly = next((limit["resetsAt"] for limit in entry["limits"] if limit["label"] == "Monthly"), "")
+    twin = next((e for e in entries if (monthly and monthly == e[1]) or (account["org"] and account["org"] == e[2])), None)
+    if twin is None:
+      entries.append([entry, monthly, account["org"], {account["integration"]: entry["active"]}])
+      continue
+    # Its id names both, so switching to it or removing it takes both along.
+    # Each integration has one active sign-in, so the plan is in use once it
+    # holds that one in every integration it's signed in to.
+    in_use = twin[3]
+    in_use[account["integration"]] = in_use.get(account["integration"], False) or entry["active"]
+    both = {"id": twin[0]["id"] + "," + entry["id"], "active": all(in_use.values())}
+    # The one still signed in speaks for both, then the one with an email.
+    if (not entry["usageStatusText"], bool(entry["email"])) > (not twin[0]["usageStatusText"], bool(twin[0]["email"])):
+      twin[:3] = [entry, monthly, account["org"]]
+    twin[0].update(both)
+  accounts = [entry for entry, *_ in entries]
+  # The panel keys a line by its email, which two workspaces can share.
+  emails = [account["email"] for account in accounts]
+  for account in accounts:
+    if emails.count(account["email"]) > 1:
+      account["email"] = ""
+  return accounts if len(accounts) > 1 else []
 
 
 def credential_candidates():
@@ -314,11 +411,12 @@ def limits_cache_path(token):
   return shared_limits_cache_path(AGENT_ID, token)
 
 
-def collect_limits(force):
+def collect_limits(force, candidates=None):
   result = {"limits": [], "tierLabel": "", "usageStatusText": "", "authHelpText": "", "retryAdvised": False, "stale": False, "fetchedAtMs": 0, "signedIn": False}
   # No key at all is a Zen user paying as they go, or someone who only runs
   # opencode locally: local stats stand alone, with nothing to fix.
-  candidates = credential_candidates()
+  if candidates is None:
+    candidates = credential_candidates()
   if not candidates:
     return result
   result["signedIn"] = True
@@ -403,7 +501,12 @@ def main():
   args = parser.parse_args()
 
   stats = cached_local_stats(scan_max_age(args.force, args.limits_only))
-  limits = collect_limits(args.force)
+  # A lone sign-in is the record itself; several were just asked, so their
+  # answers stand in for the record's own check.
+  stored = stored_accounts(opencode_db())
+  several = len(stored) > 1
+  accounts = account_limits(stored, args.force) if several else []
+  limits = collect_limits(args.force and not several)
 
   # Nobody uses OpenCode here: no usage and no credential leave a record the
   # panel skips.
@@ -423,6 +526,8 @@ def main():
   record.update(stats)
   if limits["retryAdvised"]:
     record["retryAdvised"] = True
+  if accounts:
+    record["accounts"] = accounts
   emit(record)
 
 
