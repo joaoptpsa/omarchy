@@ -191,6 +191,10 @@ func antigravityDesktopRunning() bool {
 		if len(args) == 0 || len(args[0]) == 0 || pathStem(string(args[0])) != "antigravity" {
 			continue
 		}
+		// The CLI's remote-control service runs under the same name, for good.
+		if len(args) > 1 && string(args[1]) == "remote-control" {
+			continue
+		}
 		envRaw, err := os.ReadFile(fmt.Sprintf("/proc/%d/environ", pid))
 		if err != nil {
 			continue
