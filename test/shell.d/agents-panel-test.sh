@@ -509,6 +509,7 @@ const evalPanelState = new Function(
   fn('localSettingUp') + '\n' +
   'const hasIndexLocalModel = ' + propExpr('hasIndexLocalModel') + '\n' +
   'const blankSlate = ' + propExpr('blankSlate') + '\n' +
+  'const statsShown = false\n' +
   'const indexShown = ' + propExpr('indexShown') + '\n' +
   'const root = { addStage, blankSlate, indexShown, providers }\n' +
   'return { blankSlate, addVisible: (' + addViewVisibleExpr + '), sections: (' + sectionsModelExpr + ') }'
@@ -711,6 +712,8 @@ const keyRowsBody = source.match(/readonly property var keyRows: \{([\s\S]*?)\n 
 const evalKeyNav = (opts) => {
   const ctx = Object.assign({
     instructionsShown: true,
+    statsButtonShown: true,
+    statsShown: false,
     addButtonShown: true,
     picking: false,
     addStage: '',

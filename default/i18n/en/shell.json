@@ -122,6 +122,11 @@
   "agents.tierPrepaid": "Prepaid",
   "agents.setUpTitle": "Set up your agent",
   "agents.title": "Agents",
+  "agents.stats": "Stats",
+  "agents.tokensOnDay": {
+    "one": "%1 token on %2",
+    "other": "%1 tokens on %2"
+  },
   "agents.tokensThisWeek": {
     "one": "%1 token this week",
     "other": "%1 tokens this week"
