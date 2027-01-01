@@ -216,6 +216,6 @@ After that, every app you install from the Play Store shows up in the app launch
 
 NVIDIA cards need a GTX 10 series or newer and use a build of Waydroid from the AUR. That build is tested against the exact driver you run, so after an NVIDIA driver update Android won't start until you pick _Install > Android_ again. Your apps and sign-in are kept.
 
-Some apps won't run here. Banking apps and some streaming services only accept phones that Google has certified, and others limit video to standard definition.
+Some apps won't run here. Banking apps and some streaming services only accept phones that Google has certified, and most TV and film apps limit video to standard definition.
 
 Remove Android and everything in it with _Remove > Android_.
