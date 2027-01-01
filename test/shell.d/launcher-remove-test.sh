@@ -123,7 +123,7 @@ for _ in {1..50}; do
   grep -q 'com.example.tv' "$TEST_LOG" && break
   sleep 0.1
 done
-[[ $(tail -n 1 "$TEST_LOG") == "remove::Example TV omarchy-remove-android-app com.example.tv" ]] || fail "launcher remove uninstalls the Android app behind a launcher" "$(tail -n 1 "$TEST_LOG")"
+[[ $(tail -n 1 "$TEST_LOG") == "terminal::omarchy-remove-android-app com.example.tv" ]] || fail "launcher remove uninstalls the Android app behind a launcher" "$(tail -n 1 "$TEST_LOG")"
 pass "launcher remove uninstalls the Android app behind a launcher"
 mapfile -t lines <"$TEST_LOG"
 
