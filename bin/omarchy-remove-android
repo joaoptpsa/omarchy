@@ -37,6 +37,9 @@ fi
 sudo systemctl disable --now waydroid-container.service >/dev/null 2>&1 || true
 
 close_firewall
+sudo nft delete table inet omarchy_android 2>/dev/null || true
+sudo rm -f /etc/omarchy/android-private-networks.nft /etc/systemd/system/waydroid-container.service.d/private-networks.conf
+sudo systemctl daemon-reload
 omarchy-pkg-drop waydroid
 
 # Android's own files under the user's data directory belong to Android's
