@@ -1,0 +1,28 @@
+#!/bin/bash
+
+# omarchy:summary=Uninstall an Android app
+# omarchy:args=<package>
+# omarchy:hidden=true
+
+if (( $# != 1 )); then
+  echo "Usage: omarchy-remove-android-app <package>" >&2
+  exit 1
+fi
+
+# Apps can only be uninstalled while Android runs, and it only runs once an
+# Android app was opened.
+if ! waydroid status | grep -q "Session:.*RUNNING"; then
+  setsid waydroid session start &>/dev/null &
+fi
+
+for (( i = 0; i < 30; i++ )); do
+  waydroid app list 2>/dev/null | grep -q "^packageName:" && break
+  sleep 1
+done
+
+# Waydroid exits 0 when this fails, and only prints something when it does.
+output=$(waydroid app remove "$1" 2>&1)
+if [[ -n $output ]]; then
+  echo "${output##*] }" >&2
+  exit 1
+fi
