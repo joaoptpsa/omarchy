@@ -36,7 +36,7 @@ read_android_id() {
     sleep 2
   done
 
-  echo "Google Play services never checked in. Check that Android has a network connection." >&2
+  echo "Google Play services never checked in. Check that Android has a network connection, then run: omarchy setup android play" >&2
   return 1
 }
 
