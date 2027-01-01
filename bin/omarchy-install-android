@@ -142,7 +142,14 @@ wait_for_android() {
 echo "Installing Waydroid..."
 # python-pyclip is what Waydroid shares the clipboard through; without it the
 # clipboard is silently left out.
-omarchy-pkg-add waydroid python-pyclip
+if omarchy-hw-nvidia-display; then
+  # Stock Waydroid renders through Mesa, which cannot drive NVIDIA's kernel
+  # module. This build of it can, from the GTX 10 series up.
+  omarchy-pkg-aur-add waydroid-nvidia-bin
+  omarchy-pkg-add python-pyclip
+else
+  omarchy-pkg-add waydroid python-pyclip
+fi
 
 block_private_networks
 
@@ -153,6 +160,13 @@ if ! gapps_image_present; then
   echo -e "\nDownloading Android with Google Play (about 1.4 GB)..."
   stop_android
   sudo waydroid init -f -s GAPPS
+fi
+
+# Tests the graphics driver on this GPU before switching Android to it, and has
+# to run again after every NVIDIA driver update.
+if omarchy-cmd-present waydroid-nvidia-setup; then
+  echo -e "\nSetting up NVIDIA graphics for Android..."
+  sudo waydroid-nvidia-setup
 fi
 
 if omarchy-hw-x86 && ! arm_translation_present; then
@@ -174,7 +188,16 @@ wait_for_android
 
 # Each Android app gets a window of its own instead of one Android tablet
 # window; takes effect from the next session.
-waydroid prop set persist.waydroid.multi_windows true
+if omarchy-cmd-present waydroid-nvidia-setup; then
+  # Multi-window mode crops apps here instead of resizing them. Single-window
+  # mode resizes them, and still opens a window per app once Android draws its
+  # own layers. Separate layers make Hyprland drop Android's display on an app
+  # switch: https://github.com/waydroid/waydroid/issues/2439
+  waydroid prop set persist.waydroid.multi_windows false
+  waydroid prop set persist.waydroid.use_subsurface false
+else
+  waydroid prop set persist.waydroid.multi_windows true
+fi
 
 omarchy-setup-android-play
 

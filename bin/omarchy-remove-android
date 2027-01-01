@@ -40,12 +40,12 @@ close_firewall
 sudo nft delete table inet omarchy_android 2>/dev/null || true
 sudo rm -f /etc/omarchy/android-private-networks.nft /etc/systemd/system/waydroid-container.service.d/private-networks.conf
 sudo systemctl daemon-reload
-omarchy-pkg-drop waydroid
+omarchy-pkg-drop waydroid waydroid-nvidia-bin
 
 # Android's own files under the user's data directory belong to Android's
 # users, not this one, so removing them takes root. Staying on one file system
 # keeps rm out of an Android image a failed stop left mounted.
-sudo rm -rf --one-file-system /var/lib/waydroid "$HOME/.local/share/waydroid"
+sudo rm -rf --one-file-system /var/lib/waydroid /var/lib/waydroid-nvidia "$HOME/.local/share/waydroid"
 rm -f "$HOME"/.local/share/applications/waydroid.*.desktop
 
 echo ""
