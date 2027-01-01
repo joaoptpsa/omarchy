@@ -3,6 +3,7 @@
 # omarchy:summary=Uninstall an Android app
 # omarchy:args=<package>
 # omarchy:hidden=true
+# omarchy:requires-sudo=true
 
 if (( $# != 1 )); then
   echo "Usage: omarchy-remove-android-app <package>" >&2
@@ -20,9 +21,11 @@ for (( i = 0; i < 30; i++ )); do
   sleep 1
 done
 
-# Waydroid exits 0 when this fails, and only prints something when it does.
-output=$(waydroid app remove "$1" 2>&1)
-if [[ -n $output ]]; then
-  echo "${output##*] }" >&2
-  exit 1
+# Android refuses `waydroid app remove` with a security error, so its package
+# manager does this as root. It exits 0 either way and prints Success or why not.
+output=$("${OMARCHY_SUDO:-sudo}" waydroid shell -- pm uninstall "$1" 2>&1)
+status=$?
+if [[ $output != *Success* ]]; then
+  echo "$output" >&2
+  exit $(( status ? status : 1 ))
 fi
