@@ -207,3 +207,15 @@ Game Vibes opens full screen: `Super + F` makes it a window, and `Super + W` clo
 The games you make with an agent show up here too: choose _Vibe Studios > Game_ in the agents panel and describe one, or name a game already in Game Vibes to keep working on it. The agent copies it into `~/Games/vibes`, where it's yours to change, and opens it when it's done. You can make that copy yourself with `omarchy games vibes copy <game>`.
 
 A game someone else shares installs like a theme: choose _Install > Gaming > Game Vibes_ and paste its git address, or run `omarchy games vibes install <git-repo-url>`. _Remove > Gaming_ takes one out again, and _Update > Game Vibes Games_ fetches new versions. Games use the copy of three.js that comes with Omarchy, so they play without a connection.
+
+## Android apps
+
+Pick _Install > Android_ from the Omarchy menu (`Super + Space`) to run Android apps next to your Linux ones. It sets up [Waydroid](https://waydro.id/), Android in a container, with the Google Play Store. Near the end it opens a Google page where you register the device, which Google asks for before it lets you sign in.
+
+After that, every app you install from the Play Store shows up in the app launcher with its own name and icon, and opens in a window of its own. Android starts when you open the first app. To uninstall an app, remove it from the launcher like any other. Android apps reach the internet, but not the other devices on your network.
+
+NVIDIA cards need a GTX 10 series or newer and use a build of Waydroid from the AUR. That build is tested against the exact driver you run, so after an NVIDIA driver update Android won't start until you pick _Install > Android_ again. Your apps and sign-in are kept.
+
+Some apps won't run here. Banking apps and some streaming services only accept phones that Google has certified, and others limit video to standard definition.
+
+Remove Android and everything in it with _Remove > Android_.
