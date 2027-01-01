@@ -145,9 +145,10 @@ wait_for_android() {
 echo "Installing Waydroid..."
 # python-pyclip is what Waydroid shares the clipboard through; without it the
 # clipboard is silently left out.
-if omarchy-hw-nvidia-display; then
+if omarchy-hw-nvidia && omarchy-hw-nvidia-display; then
   # Stock Waydroid renders through Mesa, which cannot drive NVIDIA's kernel
-  # module. This build of it can, from the GTX 10 series up.
+  # module. This build of it can, from the GTX 10 series up, and takes its place.
+  omarchy-pkg-drop waydroid
   omarchy-pkg-aur-add waydroid-nvidia-bin
   omarchy-pkg-add python-pyclip
 else

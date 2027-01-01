@@ -210,7 +210,7 @@ A game someone else shares installs like a theme: choose _Install > Gaming > Gam
 
 ## Android apps
 
-Pick _Install > Android_ from the Omarchy menu (`Super + Space`) to run Android apps next to your Linux ones. It sets up [Waydroid](https://waydro.id/), Android in a container, with the Google Play Store. Near the end it opens a Google page where you register the device, which Google asks for before it lets you sign in.
+Pick _Install > Android_ from the Omarchy menu (`Super + Space`) to run Android apps next to your Linux ones. It sets up [Waydroid](https://waydro.id/), Android in a container, with the Google Play Store. Near the end it opens a Google page where you register the device, which Google asks for before it lets you sign in. If that step fails or the Play Store says the device isn't certified, run `omarchy setup android play` to do it again.
 
 After that, every app you install from the Play Store shows up in the app launcher with its own name and icon, and opens in a window of its own. Android starts when you open the first app. To uninstall an app, remove it from the launcher like any other. Android apps reach the internet, but not the other devices on your network.
 

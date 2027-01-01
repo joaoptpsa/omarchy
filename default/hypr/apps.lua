@@ -23,6 +23,7 @@ local modules = {
   "system",
   "telegram",
   "terminals",
+  "waydroid",
   "webcam-overlay",
 }
 
