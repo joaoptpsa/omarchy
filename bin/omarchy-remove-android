@@ -26,7 +26,7 @@ close_firewall() {
   sudo ufw reload >/dev/null
 }
 
-if [[ -t 0 ]] && ! gum confirm --default=false "Remove Android, every Android app, and all their data?"; then
+if ! gum confirm --default=false "Remove Android, every Android app, and all their data?"; then
   exit 0
 fi
 
@@ -41,6 +41,7 @@ sudo nft delete table inet omarchy_android 2>/dev/null || true
 sudo rm -f /etc/omarchy/android-private-networks.nft /etc/systemd/system/waydroid-container.service.d/private-networks.conf
 sudo systemctl daemon-reload
 omarchy-pkg-drop waydroid waydroid-nvidia-bin
+omarchy-pkg-drop python-pyclip || true
 
 # Android's own files under the user's data directory belong to Android's
 # users, not this one, so removing them takes root. Staying on one file system
