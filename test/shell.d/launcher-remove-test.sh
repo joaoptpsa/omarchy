@@ -72,6 +72,12 @@ Name=Aliens
 Exec=retroarch -L /usr/lib/libretro/fbneo_libretro.so /home/example/Games/roms/fbneo/aliens.zip
 DESKTOP
 
+cat >"$tmp_dir/data/applications/waydroid.com.example.tv.desktop" <<'DESKTOP'
+[Desktop Entry]
+Name=Example TV
+Exec=waydroid app launch com.example.tv
+DESKTOP
+
 export TEST_LOG="$tmp_dir/log"
 export PATH="$tmp_dir/bin:$PATH"
 export XDG_DATA_HOME="$tmp_dir/data"
@@ -111,6 +117,15 @@ pass "launcher remove deletes user-owned desktop files"
 
 (( ${#lines[@]} == 3 )) || fail "launcher remove does not notify for user-owned desktop files" "$(printf '%s\n' "${lines[@]}")"
 pass "launcher remove does not notify for user-owned desktop files"
+
+"$ROOT/bin/omarchy-remove-launcher-entry" waydroid.com.example.tv.desktop "Example TV" >/dev/null
+for _ in {1..50}; do
+  grep -q 'com.example.tv' "$TEST_LOG" && break
+  sleep 0.1
+done
+[[ $(tail -n 1 "$TEST_LOG") == "remove::Example TV omarchy-remove-android-app com.example.tv" ]] || fail "launcher remove uninstalls the Android app behind a launcher" "$(tail -n 1 "$TEST_LOG")"
+pass "launcher remove uninstalls the Android app behind a launcher"
+mapfile -t lines <"$TEST_LOG"
 
 # Traversal or option-shaped desktop IDs must be rejected before resolving paths.
 cat >"$tmp_dir/data/escaped.desktop" <<'DESKTOP'
