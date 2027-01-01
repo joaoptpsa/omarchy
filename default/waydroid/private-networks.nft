@@ -1,0 +1,12 @@
+# Android apps may reach the internet, but not the LAN, a VPN or other
+# containers. Runs ahead of the forwarding rules of Waydroid, Tailscale and
+# ufw: Tailscale accepts traffic into its network before ufw ever sees it.
+table inet omarchy_android
+delete table inet omarchy_android
+table inet omarchy_android {
+  chain forward {
+    type filter hook forward priority filter - 10; policy accept;
+    iifname "waydroid0" ip daddr { 10.0.0.0/8, 100.64.0.0/10, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16 } reject with icmpx admin-prohibited
+    iifname "waydroid0" meta nfproto ipv6 reject with icmpx admin-prohibited
+  }
+}

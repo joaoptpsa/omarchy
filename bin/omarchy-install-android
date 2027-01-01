@@ -31,6 +31,14 @@ open_firewall() {
   sudo ufw reload >/dev/null
 }
 
+# Loaded by Waydroid's own service, so Android never runs without it.
+block_private_networks() {
+  sudo install -Dm644 "$OMARCHY_PATH/default/waydroid/private-networks.nft" /etc/omarchy/android-private-networks.nft
+  sudo install -Dm644 "$OMARCHY_PATH/default/waydroid/private-networks.conf" /etc/systemd/system/waydroid-container.service.d/private-networks.conf
+  sudo systemctl daemon-reload
+  sudo nft -f /etc/omarchy/android-private-networks.nft
+}
+
 # An image is reused only when it finished downloading and carries Google Play;
 # Waydroid writes its config before it downloads, so the config alone proves
 # neither.
@@ -135,6 +143,8 @@ echo "Installing Waydroid..."
 # python-pyclip is what Waydroid shares the clipboard through; without it the
 # clipboard is silently left out.
 omarchy-pkg-add waydroid python-pyclip
+
+block_private_networks
 
 # The Google Play image is downloaded from Waydroid's own servers on this
 # machine and never redistributed: Google licenses it to individuals, not
