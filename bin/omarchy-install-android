@@ -92,7 +92,10 @@ install_arm_translation() {
   sudo mount -o ro,loop "$ndk_work/system.ext4" "$ndk_work/system"
   system="$ndk_work/system/system"
 
-  sudo mkdir -p "$overlay/bin" "$overlay/etc" "$overlay/lib64"
+  # These lie over Android's own directories and replace their modes, so a
+  # private umask would lock Android out of /system and stop it from booting.
+  sudo install -d -m 755 "$overlay" "$overlay/etc" "$overlay/lib64"
+  sudo install -d -m 751 -g 2000 "$overlay/bin"
   sudo cp -a "$system/bin/arm64" "$overlay/bin/"
   sudo cp -a "$system/etc/ld.config.arm64.txt" "$overlay/etc/"
   sudo cp -a "$system/lib64/arm64" "$system"/lib64/libndk_translation*.so "$overlay/lib64/"
