@@ -1663,6 +1663,12 @@ prepare_krb5_config() {
   export KRB5_CONFIG="$krb5_conf"
 }
 
+detect_monitor_size() {
+  command -v hyprctl >/dev/null 2>&1 || return 0
+  command -v jq >/dev/null 2>&1 || return 0
+  hyprctl monitors -j 2>/dev/null | jq -r '.[] | select(.focused == true) | "\(.width)x\(.height)"' 2>/dev/null | head -n1
+}
+
 detect_rdp_scale() {
   command -v hyprctl >/dev/null 2>&1 || return 0
   command -v jq >/dev/null 2>&1 || return 0
@@ -1944,8 +1950,13 @@ app_windows() {
   [[ -n $app_args ]] && app_spec+=",cmd:${app_args}"
   [[ -n $safe_name ]] && app_spec+=",name:${safe_name}"
 
-  local rdp_scale
+  local rdp_scale mon_size mon_w="" mon_h=""
   rdp_scale=$(detect_rdp_scale)
+  mon_size=$(detect_monitor_size)
+  if [[ $mon_size =~ ^([0-9]+)x([0-9]+)$ ]]; then
+    mon_w=${BASH_REMATCH[1]}
+    mon_h=${BASH_REMATCH[2]}
+  fi
 
   local -a rdp_args=(
     "/u:$WIN_USER"
@@ -1956,8 +1967,12 @@ app_windows() {
     /clipboard
     /cert:ignore
     /gfx:AVC444
+    +workarea
+    +window-drag
+    -decorations
     "/app:${app_spec}"
   )
+  [[ -n $mon_w && -n $mon_h ]] && rdp_args+=("/w:${mon_w}" "/h:${mon_h}")
   [[ -n $wm_class ]] && rdp_args+=("/wm-class:${wm_class}")
   [[ -n $app_name ]] && rdp_args+=("/title:${app_name}")
   [[ -n $rdp_scale ]] && rdp_args+=("$rdp_scale")
@@ -2047,7 +2062,7 @@ webapp_windows() {
   fi
 
   local safe_url="${url//,/%2C}"
-  local app_args="--app=${safe_url} --user-data-dir=C:\\Users\\${WIN_USER}\\AppData\\Local\\OmarchyWebApps\\${slug} --no-first-run"
+  local app_args="--app=${safe_url} --user-data-dir=C:\\Users\\${WIN_USER}\\AppData\\Local\\OmarchyWebApps\\${slug} --no-first-run --start-maximized"
   local -a extra=(--args "$app_args" --name "$app_name" --class "$wm_class")
   $stop_on_close && extra+=(--stop-on-close)
 

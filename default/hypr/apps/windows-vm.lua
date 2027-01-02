@@ -1,9 +1,14 @@
 -- Seamless Windows RemoteApp windows opened via `omarchy-windows-vm app` or
--- `omarchy-windows-vm webapp` set /wm-class:omarchy-win-<slug>. Float and
--- center them like Waydroid apps, and keep the screen awake while fullscreen.
+-- `omarchy-windows-vm webapp` set /wm-class:omarchy-win-<slug>. Let X11 RAIL
+-- own window position and size; forcing center/size in Hyprland offsets and
+-- clips the rendered surface.
 o.window({ class = "^(omarchy-win-.*)$" }, {
   float = true,
-  center = true,
+  border_size = 0,
+  no_blur = true,
+  no_shadow = true,
+  no_anim = true,
+  decorate = false,
   idle_inhibit = "fullscreen",
 })
 
