@@ -1686,6 +1686,17 @@ desktop_string_escape() {
   printf '%s' "$value"
 }
 
+desktop_exec_arg() {
+  # Quote one Exec argument per the freedesktop Exec spec before file-syntax escaping.
+  local value="$1"
+  value=${value//\\/\\\\}
+  value=${value//\"/\\\"}
+  value=${value//\`/\\\`}
+  value=${value//\$/\\\$}
+  value=${value//%/%%}
+  printf '"%s"' "$value"
+}
+
 download_icon_to() {
   local url="$1" dest="$2"
   curl -fsSL --max-time 10 -o "$dest" "$url" 2>/dev/null &&
@@ -2022,7 +2033,7 @@ webapp_install_windows() {
   wm_class="omarchy-win-$slug"
   icon_value=$(resolve_windows_app_icon "$icon_ref" "$url" "$slug")
   desktop_file="$HOME/.local/share/applications/windows-webapp-$slug.desktop"
-  exec_line="omarchy-launch-app -- omarchy-windows-vm webapp \"$url\" --name \"$name\" --slug \"$slug\" --browser \"$browser\" --class \"$wm_class\""
+  exec_line="omarchy-launch-app -- omarchy-windows-vm webapp $(desktop_exec_arg "$url") --name $(desktop_exec_arg "$name") --slug $(desktop_exec_arg "$slug") --browser $(desktop_exec_arg "$browser") --class $(desktop_exec_arg "$wm_class")"
 
   entry="[Desktop Entry]
 Version=1.0
@@ -2063,9 +2074,9 @@ app_install_windows() {
   wm_class="omarchy-win-$slug"
   icon_value=$(resolve_windows_app_icon "$icon_ref" "" "$slug")
   desktop_file="$HOME/.local/share/applications/windows-app-$slug.desktop"
-  exec_line="omarchy-launch-app -- omarchy-windows-vm app \"$program\" --name \"$name\" --class \"$wm_class\""
+  exec_line="omarchy-launch-app -- omarchy-windows-vm app $(desktop_exec_arg "$program") --name $(desktop_exec_arg "$name") --class $(desktop_exec_arg "$wm_class")"
   if [[ -n $app_args ]]; then
-    exec_line+=" --args \"$app_args\""
+    exec_line+=" --args $(desktop_exec_arg "$app_args")"
   fi
 
   entry="[Desktop Entry]

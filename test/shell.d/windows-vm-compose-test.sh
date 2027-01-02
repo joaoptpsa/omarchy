@@ -591,10 +591,14 @@ win_desktop="$HOME/.local/share/applications/windows-webapp-vodafone-tv-windows.
 [[ -f $win_desktop ]] || fail "webapp-install did not create desktop entry"
 grep -q '^StartupWMClass=omarchy-win-vodafone-tv-windows$' "$win_desktop" || fail "webapp-install missing StartupWMClass"
 grep -q 'webapp "https://tv.vodafone.pt/"' "$win_desktop" || fail "webapp-install missing URL"
+app_install_windows "Notepad" 'C:\Windows\notepad.exe' '/A C:\test.txt' "windows" >/dev/null
+app_desktop="$HOME/.local/share/applications/windows-app-notepad.desktop"
+[[ -f $app_desktop ]] || fail "app-install did not create desktop entry"
+grep -qF 'Exec=omarchy-launch-app -- omarchy-windows-vm app "C:\\\\Windows\\\\notepad.exe"' "$app_desktop" || fail "app-install did not escape Windows path: $(grep ^Exec= "$app_desktop")"
 if (webapp_install_windows "Bad" "javascript:alert(1)" "windows" "edge") >/dev/null 2>&1; then
   fail "webapp-install accepted non-http URL"
 fi
 if (webapp_install_windows "Bad" "https://example.com/a b" "windows" "edge") >/dev/null 2>&1; then
   fail "webapp-install accepted URL with whitespace"
 fi
-pass "webapp-install writes desktop entries and rejects unsafe URLs"
+pass "webapp-install and app-install escape Exec args and reject unsafe URLs"
