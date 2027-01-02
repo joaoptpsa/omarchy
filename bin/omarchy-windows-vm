@@ -62,6 +62,8 @@ TREE_SCAN_FIND=/usr/bin/find
 if ((EUID == 0)); then
   export PATH=/usr/bin:/usr/sbin:/bin:/sbin
   export LC_ALL=C.UTF-8
+  OEM_DIR=/usr/share/omarchy/default/windows/oem
+  DMI_DIR=/sys/class/dmi/id
 fi
 
 # --- privilege helpers -------------------------------------------------------
@@ -151,7 +153,7 @@ with_vm_lock() {
 
 # --- validation (shared by the user-side prompts and the root-side writer) ----
 
-valid_ram() { [[ $1 =~ ^[0-9]{1,3}G$ ]]; }
+valid_ram() { [[ $1 =~ ^[0-9]{1,3}G$ ]] && ((10#${1%G} >= 1)); }
 valid_cores() { [[ $1 =~ ^[0-9]{1,2}$ ]] && ((10#$1 >= 1)); }
 valid_disk() { [[ $1 =~ ^[0-9]{1,4}G$ ]]; }
 valid_username() { [[ $1 =~ ^[A-Za-z0-9_-]{1,20}$ ]]; }
@@ -161,6 +163,15 @@ valid_slug() { [[ $1 =~ ^[a-z0-9][a-z0-9-]{0,62}$ ]]; }
 valid_browser() { [[ $1 == "edge" || $1 == "chrome" ]]; }
 valid_http_url() {
   [[ -n $1 && ! $1 =~ [[:space:]] && ${1,,} =~ ^https?:// ]]
+}
+no_control_chars() {
+  [[ $1 != *$'\n'* && $1 != *$'\r'* ]]
+}
+require_opt_val() {
+  (($# >= 2)) || {
+    echo "Missing value for $1" >&2
+    exit 1
+  }
 }
 
 read_dmi_field() {
@@ -214,8 +225,25 @@ build_smbios_args() {
 }
 
 oem_mount_available() {
-  assert_boundary_dir "$OEM_DIR" "$(boundary_owner)" &&
+  assert_oem_dir_trusted &&
     [[ -f $OEM_DIR/install.bat && ! -L $OEM_DIR/install.bat ]]
+}
+
+assert_oem_dir_trusted() {
+  local owner probe
+  owner=$(boundary_owner)
+  if ((EUID == 0)) || [[ $RUNTIME_DIR == /var/lib/omarchy/windows ]]; then
+    [[ $OEM_DIR == /usr/share/omarchy/default/windows/oem ]] || return 1
+  fi
+  assert_boundary_dir "$OEM_DIR" "$owner" || return 1
+  if ((EUID == 0)) || [[ $RUNTIME_DIR == /var/lib/omarchy/windows ]]; then
+    probe=$(dirname -- "$OEM_DIR")
+    while :; do
+      assert_boundary_dir "$probe" 0 || return 1
+      [[ $probe == / ]] && break
+      probe=$(dirname -- "$probe")
+    done
+  fi
 }
 
 # The only privileged sub-actions __priv may dispatch. A bash command name
@@ -316,7 +344,7 @@ boundary_owner() {
   if ((EUID == 0)) || [[ $RUNTIME_DIR == /var/lib/omarchy/windows ]]; then
     printf '0'
   else
-    printf '%s' "$CALLER_UID"
+    printf '%s' "${CALLER_UID:-$(id -u)}"
   fi
 }
 
@@ -975,7 +1003,7 @@ assert_mounts_safe() {
   fi
   if ((oem_count == 1)); then
     oem_source=$(get_oem_mount_source)
-    if [[ $oem_source != "$OEM_DIR" ]] || ! assert_boundary_dir "$OEM_DIR" "$(boundary_owner)"; then
+    if [[ $oem_source != "$OEM_DIR" ]] || ! assert_oem_dir_trusted; then
       echo "omarchy-windows-vm: refusing unexpected or writable OEM mount in the compose" >&2
       return 1
     fi
@@ -1277,25 +1305,38 @@ install_windows() {
   while (($# > 0)); do
     case "$1" in
     --ram)
-      opt_ram="${2:-}"
+      require_opt_val "$@"
+      opt_ram="$2"
       shift 2
       ;;
     --cores)
-      opt_cores="${2:-}"
+      require_opt_val "$@"
+      opt_cores="$2"
       shift 2
       ;;
     --disk)
-      opt_disk="${2:-}"
+      require_opt_val "$@"
+      opt_disk="$2"
       shift 2
       ;;
     --username)
-      opt_username="${2:-}"
+      require_opt_val "$@"
+      opt_username="$2"
       shift 2
       ;;
     --password)
-      opt_password="${2:-}"
+      require_opt_val "$@"
+      opt_password="$2"
       has_password=true
       shift 2
+      ;;
+    --password-stdin)
+      IFS= read -r opt_password || {
+        echo "Failed to read password from stdin" >&2
+        exit 1
+      }
+      has_password=true
+      shift
       ;;
     --yes | -y)
       auto_yes=true
@@ -1365,11 +1406,11 @@ EOF
   fi
 
   if [[ -n $opt_cores ]]; then
-    if ! valid_cores "$opt_cores" || ((opt_cores > TOTAL_CORES)); then
+    if ! valid_cores "$opt_cores" || ((10#$opt_cores > TOTAL_CORES)); then
       echo "Invalid CPU cores: $opt_cores (expected 1-$TOTAL_CORES)" >&2
       exit 1
     fi
-    SELECTED_CORES="$opt_cores"
+    SELECTED_CORES=$((10#$opt_cores))
   else
     SELECTED_CORES=$(gum input --placeholder="$(omarchy-i18n windowsVm.coresPlaceholder "$TOTAL_CORES")" --value="2" --header="$(omarchy-i18n windowsVm.coresHeader)" --char-limit=2)
 
@@ -1379,9 +1420,11 @@ EOF
       exit 1
     fi
 
-    if ! valid_cores "$SELECTED_CORES" || ((SELECTED_CORES > TOTAL_CORES)); then
+    if ! valid_cores "$SELECTED_CORES" || ((10#$SELECTED_CORES > TOTAL_CORES)); then
       echo "Invalid input. Using default: 2 cores"
       SELECTED_CORES=2
+    else
+      SELECTED_CORES=$((10#$SELECTED_CORES))
     fi
   fi
 
@@ -1573,7 +1616,9 @@ remove_windows() {
     }
   fi
 
-  rm -f "$HOME/.local/share/applications/windows-vm.desktop"
+  rm -f "$HOME/.local/share/applications/windows-vm.desktop" \
+    "$HOME/.local/share/applications"/windows-webapp-*.desktop \
+    "$HOME/.local/share/applications"/windows-app-*.desktop
   rm -rf "$HOME/.config/windows"
   rm -rf "$HOME/.windows"
 
@@ -1653,7 +1698,7 @@ focus_existing_window() {
   local found
   found=$(hyprctl clients -j 2>/dev/null | jq -r --arg cls "$wm_class" '.[] | select(.class == $cls) | .address' 2>/dev/null | head -n1) || return 1
   [[ -n $found ]] || return 1
-  hyprctl dispatch focuswindow "class:^${wm_class}$" >/dev/null 2>&1 || return 1
+  hyprctl dispatch focuswindow "address:${found}" >/dev/null 2>&1 || return 1
   return 0
 }
 
@@ -1698,8 +1743,9 @@ resolve_windows_app_icon() {
   mkdir -p "$icon_dir"
 
   if [[ -n $icon_ref && -f $icon_ref ]]; then
-    local ext="${icon_ref##*.}"
-    [[ $ext == "$icon_ref" ]] && ext="png"
+    local base="${icon_ref##*/}"
+    local ext="${base##*.}"
+    [[ $ext == "$base" ]] && ext="png"
     cp -- "$icon_ref" "$icon_dir/$icon_name.$ext"
     gtk-update-icon-cache "$HOME/.local/share/icons/hicolor" &>/dev/null || true
     printf '%s' "$icon_name"
@@ -1721,7 +1767,7 @@ resolve_windows_app_icon() {
     local origin
     origin=$(sed -E 's|^(https?://[^/]+).*|\1|' <<<"$url")
     if download_icon_to "$origin/apple-touch-icon.png" "$icon_dir/$icon_name.png" ||
-      download_icon_to "https://www.google.com/s2/favicons?domain=${url}&sz=256" "$icon_dir/$icon_name.png"; then
+      download_icon_to "https://www.google.com/s2/favicons?domain=${origin}&sz=256" "$icon_dir/$icon_name.png"; then
       gtk-update-icon-cache "$HOME/.local/share/icons/hicolor" &>/dev/null || true
       printf '%s' "$icon_name"
       return 0
@@ -1847,15 +1893,18 @@ app_windows() {
   while (($# > 0)); do
     case "$1" in
     --args)
-      app_args="${2:-}"
+      require_opt_val "$@"
+      app_args="$2"
       shift 2
       ;;
     --name)
-      app_name="${2:-}"
+      require_opt_val "$@"
+      app_name="$2"
       shift 2
       ;;
     --class)
-      wm_class="${2:-}"
+      require_opt_val "$@"
+      wm_class="$2"
       shift 2
       ;;
     --stop-on-close)
@@ -1868,6 +1917,16 @@ app_windows() {
       ;;
     esac
   done
+
+  if ! no_control_chars "$program" || ! no_control_chars "$app_args" ||
+    ! no_control_chars "$app_name" || ! no_control_chars "$wm_class"; then
+    echo "Error: control characters (newlines) are not allowed in RemoteApp fields" >&2
+    exit 1
+  fi
+  if [[ $app_args == *,* ]]; then
+    echo "Error: commas are not allowed in --args (FreeRDP /app: uses commas as delimiters)" >&2
+    exit 1
+  fi
 
   if [[ -n $wm_class ]] && focus_existing_window "$wm_class"; then
     return 0
@@ -1921,19 +1980,23 @@ webapp_windows() {
   while (($# > 0)); do
     case "$1" in
     --name)
-      app_name="${2:-}"
+      require_opt_val "$@"
+      app_name="$2"
       shift 2
       ;;
     --slug)
-      slug="${2:-}"
+      require_opt_val "$@"
+      slug="$2"
       shift 2
       ;;
     --browser)
-      browser="${2:-}"
+      require_opt_val "$@"
+      browser="$2"
       shift 2
       ;;
     --class)
-      wm_class="${2:-}"
+      require_opt_val "$@"
+      wm_class="$2"
       shift 2
       ;;
     --stop-on-close)
@@ -1946,6 +2009,11 @@ webapp_windows() {
       ;;
     esac
   done
+
+  if ! no_control_chars "$url" || ! no_control_chars "$app_name" || ! no_control_chars "$wm_class"; then
+    echo "Error: control characters (newlines) are not allowed in webapp fields" >&2
+    exit 1
+  fi
 
   valid_http_url "$url" || {
     echo "Error: URL must be http(s) without whitespace: $url" >&2
@@ -1987,6 +2055,7 @@ webapp_windows() {
 }
 
 webapp_install_windows() {
+  local argc=$#
   local name="${1:-}" url="${2:-}" icon_ref="${3:-}" browser="${4:-edge}"
 
   if [[ -z $name ]]; then
@@ -1995,11 +2064,15 @@ webapp_install_windows() {
   if [[ -z $url ]]; then
     url=$(gum input --prompt "URL> " --placeholder "https://tv.vodafone.pt/")
   fi
-  if (($# < 4)); then
+  if ((argc < 2)); then
     browser=$(printf 'edge\nchrome\n' | gum choose --selected="edge" --header="Browser inside Windows:")
   fi
 
   [[ -n $name ]] || { echo "Error: name cannot be empty" >&2; exit 1; }
+  if ! no_control_chars "$name" || ! no_control_chars "$url" || ! no_control_chars "$icon_ref"; then
+    echo "Error: control characters (newlines) are not allowed in launcher fields" >&2
+    exit 1
+  fi
   if [[ ! $url =~ ^[a-zA-Z][a-zA-Z0-9+.-]*: ]]; then
     url="https://$url"
   fi
@@ -2052,6 +2125,10 @@ app_install_windows() {
     echo "Error: name and Windows executable are required" >&2
     exit 1
   }
+  if ! no_control_chars "$name" || ! no_control_chars "$program" || ! no_control_chars "$app_args" || ! no_control_chars "$icon_ref"; then
+    echo "Error: control characters (newlines) are not allowed in launcher fields" >&2
+    exit 1
+  fi
 
   local slug wm_class icon_value desktop_file exec_line entry
   slug=$(safe_slug "$name")
@@ -2154,7 +2231,7 @@ show_usage() {
   echo ""
   echo "Commands:"
   echo "  install [options]    Install and configure Windows VM"
-  echo "                       Options: --ram --cores --disk --username --password --yes"
+  echo "                       Options: --ram --cores --disk --username --password --password-stdin --yes"
   echo "  remove               Remove Windows VM and optionally its data"
   echo "  launch [options]     Start Windows VM (if needed) and connect via RDP"
   echo "                       Options:"

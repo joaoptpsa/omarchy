@@ -210,9 +210,13 @@ persist_nvidia_window_props() {
   local changed
   changed=$(sudo python3 -I - <<'EOF'
 import configparser
+import os
+import tempfile
 
 path = "/var/lib/waydroid/waydroid.cfg"
-cfg = configparser.ConfigParser()
+if not os.path.isfile(path):
+    raise SystemExit(0)
+cfg = configparser.ConfigParser(interpolation=None)
 cfg.optionxform = str
 cfg.read(path)
 if not cfg.has_section("properties"):
@@ -227,8 +231,16 @@ for key, value in desired.items():
         cfg["properties"][key] = value
         dirty = True
 if dirty:
-    with open(path, "w") as f:
-        cfg.write(f)
+    mode = os.stat(path).st_mode & 0o777
+    fd, tmp_path = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".waydroid.cfg.")
+    try:
+        with os.fdopen(fd, "w") as f:
+            cfg.write(f)
+        os.chmod(tmp_path, mode)
+        os.replace(tmp_path, path)
+    except BaseException:
+        os.unlink(tmp_path)
+        raise
     print("changed")
 EOF
 )
