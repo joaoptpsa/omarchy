@@ -24,6 +24,7 @@ local modules = {
   "terminals",
   "waydroid",
   "webcam-overlay",
+  "windows-vm",
 }
 
 for _, name in ipairs(modules) do

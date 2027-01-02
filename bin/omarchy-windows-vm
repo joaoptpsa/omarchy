@@ -1,8 +1,13 @@
 #!/bin/bash
 
 # omarchy:summary=Install, launch, stop, inspect, or remove the Windows VM
-# omarchy:subcommand=install — Install and configure the Windows VM
+# omarchy:subcommand=install [--ram <size> --cores <n> --disk <size> --username <user> --password <pass> --yes] — Install and configure the Windows VM
 # omarchy:subcommand=launch [-k|--keep-alive] — Start the VM if needed and connect over RDP
+# omarchy:subcommand=app <program> [--args <args>] [--name <title>] [--class <wm-class>] [--stop-on-close] — Launch a Windows program seamlessly via RemoteApp
+# omarchy:subcommand=webapp <url> [--name <title>] [--slug <slug>] [--browser edge|chrome] [--class <wm-class>] [--stop-on-close] — Open a URL in Windows Edge or Chrome via RemoteApp
+# omarchy:subcommand=webapp-install [name url [icon] [browser]] — Create a launcher entry for a Windows web app
+# omarchy:subcommand=app-install [name program [args] [icon]] — Create a launcher entry for a Windows RemoteApp
+# omarchy:subcommand=setup-remoteapp — Copy RemoteApp setup files into ~/Windows for an existing VM
 # omarchy:subcommand=stop — Stop the running Windows VM
 # omarchy:subcommand=status — Show the current VM status
 # omarchy:subcommand=remove — Remove the Windows VM and optionally its data
@@ -32,6 +37,9 @@ fi
 RUNTIME_DIR="${OMARCHY_WINDOWS_DIR:-/var/lib/omarchy/windows}"
 COMPOSE_FILE="$RUNTIME_DIR/docker-compose.yml"
 LEGACY_COMPOSE_FILE="$HOME/.config/windows/docker-compose.yml"
+OEM_DIR="${OMARCHY_WINDOWS_OEM_DIR:-/usr/share/omarchy/default/windows/oem}"
+DMI_DIR="${OMARCHY_WINDOWS_DMI_DIR:-/sys/class/dmi/id}"
+RDP_BIN="${OMARCHY_WINDOWS_RDP_BIN:-xfreerdp3}"
 # The guest password lives in the root-owned compose (readable by root and the
 # docker group), but RDP needs it as the user. Keep a private copy here, 0600 in
 # the user's own config, so the plaintext password is never world-readable.
@@ -149,6 +157,66 @@ valid_disk() { [[ $1 =~ ^[0-9]{1,4}G$ ]]; }
 valid_username() { [[ $1 =~ ^[A-Za-z0-9_-]{1,20}$ ]]; }
 valid_tz() { [[ $1 =~ ^[A-Za-z0-9_/.+-]{1,64}$ ]]; }
 valid_password() { [[ $1 =~ ^[[:print:]]{1,64}$ ]]; }
+valid_slug() { [[ $1 =~ ^[a-z0-9][a-z0-9-]{0,62}$ ]]; }
+valid_browser() { [[ $1 == "edge" || $1 == "chrome" ]]; }
+valid_http_url() {
+  [[ -n $1 && ! $1 =~ [[:space:]] && ${1,,} =~ ^https?:// ]]
+}
+
+read_dmi_field() {
+  local path="$DMI_DIR/$1" raw=""
+  [[ -f $path && -r $path ]] || return 0
+  IFS= read -r raw <"$path" || return 0
+  raw=${raw//$'\r'/}
+  raw=${raw#"${raw%%[![:space:]]*}"}
+  raw=${raw%"${raw##*[![:space:]]}"}
+  case "${raw,,}" in
+  "" | "default string" | "to be filled by o.e.m." | "not specified" | "none" | "system product name" | "system manufacturer" | "invalid" | "n/a")
+    return 0
+    ;;
+  esac
+  # dockur expands ARGS unquoted when exec'ing QEMU, so spaces or commas inside
+  # -smbios values would split or corrupt the argument list.
+  raw=$(printf '%s' "$raw" | tr -s '[:space:]' '_' | tr -cd 'A-Za-z0-9._-')
+  raw=${raw:0:64}
+  [[ -n $raw ]] && printf '%s\n' "$raw"
+  return 0
+}
+
+build_smbios_args() {
+  local args=()
+  local bios_vendor bios_version sys_vendor product_name board_vendor board_name
+  local spec=""
+
+  bios_vendor=$(read_dmi_field bios_vendor)
+  bios_version=$(read_dmi_field bios_version)
+  sys_vendor=$(read_dmi_field sys_vendor)
+  product_name=$(read_dmi_field product_name)
+  board_vendor=$(read_dmi_field board_vendor)
+  board_name=$(read_dmi_field board_name)
+
+  spec=""
+  [[ -n $bios_vendor ]] && spec+=",vendor=$bios_vendor"
+  [[ -n $bios_version ]] && spec+=",version=$bios_version"
+  [[ -n $spec ]] && args+=("-smbios type=0$spec")
+
+  spec=""
+  [[ -n $sys_vendor ]] && spec+=",manufacturer=$sys_vendor"
+  [[ -n $product_name ]] && spec+=",product=$product_name"
+  [[ -n $spec ]] && args+=("-smbios type=1$spec")
+
+  spec=""
+  [[ -n $board_vendor ]] && spec+=",manufacturer=$board_vendor"
+  [[ -n $board_name ]] && spec+=",product=$board_name"
+  [[ -n $spec ]] && args+=("-smbios type=2$spec")
+
+  printf '%s' "${args[*]}"
+}
+
+oem_mount_available() {
+  assert_boundary_dir "$OEM_DIR" "$(boundary_owner)" &&
+    [[ -f $OEM_DIR/install.bat && ! -L $OEM_DIR/install.bat ]]
+}
 
 # The only privileged sub-actions __priv may dispatch. A bash command name
 # containing a slash is executed as a path, so validating the action here — not
@@ -682,7 +750,7 @@ rollback_new_caller_mounts() {
 
 write_compose_atomically() (
   local ram="$1" cores="$2" disk="$3" username="$4" password="$5" tz="$6"
-  local tmp="" rc esc_password
+  local tmp="" rc esc_password vm_args smbios_args oem_volume=""
   cleanup_writer() {
     rc=$?
     trap - EXIT
@@ -703,11 +771,19 @@ write_compose_atomically() (
   esc_password=${esc_password//\"/\\\"}
   esc_password=${esc_password//\$/\$\$}
 
+  vm_args="-rtc base=localtime,clock=host,driftfix=slew"
+  smbios_args=$(build_smbios_args)
+  if [[ -n $smbios_args ]]; then
+    vm_args+=" $smbios_args"
+  fi
+  if oem_mount_available; then
+    oem_volume="      - $OEM_DIR:/oem:ro"$'\n'
+  fi
+
   tmp=$(mktemp "$RUNTIME_DIR/.compose.XXXXXX") || exit 1
-  # omarchy:heredoc-expands paths=EXPECTED_STORAGE,EXPECTED_SHARED -- both are
-  # root-protected anchors derived from the authenticated caller uid and bound
-  # to source inodes that were opened and validated before this compose is
-  # written. The remaining expansions are revalidated scalar settings.
+  # omarchy:heredoc-expands paths=EXPECTED_STORAGE,EXPECTED_SHARED,OEM_DIR --
+  # storage/shared are root-protected anchors derived from the authenticated
+  # caller uid; OEM_DIR is validated read-only against boundary_owner().
   cat >"$tmp" <<EOF || exit 1
 services:
   windows:
@@ -715,6 +791,8 @@ services:
     container_name: $CONTAINER
     environment:
       VERSION: "11"
+      BOOT_MODE: "windows_secure"
+      VM: "N"
       RAM_SIZE: "$ram"
       CPU_CORES: "$cores"
       DISK_SIZE: "$disk"
@@ -722,7 +800,7 @@ services:
       PASSWORD: "$esc_password"
       PROTECT: "Y"
       TZ: "$tz"
-      ARGUMENTS: "-rtc base=localtime,clock=host,driftfix=slew"
+      ARGUMENTS: "$vm_args"
     devices:
       - /dev/kvm
       - /dev/net/tun
@@ -735,7 +813,7 @@ services:
     volumes:
       - $EXPECTED_STORAGE:/storage
       - $EXPECTED_SHARED:/shared
-    restart: "no"
+${oem_volume}    restart: "no"
     stop_grace_period: 2m
 EOF
   chmod 0640 "$tmp" || exit 1
@@ -810,6 +888,14 @@ mount_source_count() {
   sed -n "s|^[[:space:]]*-[[:space:]]*\(/[^:]*\):$destination\$|x|p" "$COMPOSE_FILE" | wc -l
 }
 
+oem_mount_count() {
+  sed -n "s|^[[:space:]]*-[[:space:]]*[^:]*:/oem\(:[^[:space:]]*\)\?\$|x|p" "$COMPOSE_FILE" | wc -l
+}
+
+get_oem_mount_source() {
+  sed -n "s|^[[:space:]]*-[[:space:]]*\(/[^:]*\):/oem:ro\$|\1|p" "$COMPOSE_FILE" | head -n1
+}
+
 compose_web_protected() {
   [[ $(sed -n 's/^[[:space:]]*PROTECT:.*$/x/p' "$COMPOSE_FILE" | wc -l) == 1 &&
     $(sed -n 's/^[[:space:]]*PROTECT:[[:space:]]*"Y"[[:space:]]*$/x/p' "$COMPOSE_FILE" | wc -l) == 1 ]]
@@ -880,6 +966,20 @@ assert_mounts_safe() {
     echo "omarchy-windows-vm: refusing unexpected host paths in the compose" >&2
     return 1
   }
+
+  local oem_count oem_source
+  oem_count=$(oem_mount_count)
+  if ((oem_count > 1)); then
+    echo "omarchy-windows-vm: refusing duplicate OEM mounts in the compose" >&2
+    return 1
+  fi
+  if ((oem_count == 1)); then
+    oem_source=$(get_oem_mount_source)
+    if [[ $oem_source != "$OEM_DIR" ]] || ! assert_boundary_dir "$OEM_DIR" "$(boundary_owner)"; then
+      echo "omarchy-windows-vm: refusing unexpected or writable OEM mount in the compose" >&2
+      return 1
+    fi
+  fi
 
   if ! compose_web_protected; then
     ((EUID == 0)) || {
@@ -1172,6 +1272,42 @@ check_prerequisites() {
 # --- commands ----------------------------------------------------------------
 
 install_windows() {
+  local opt_ram="" opt_cores="" opt_disk="" opt_username="" opt_password="" auto_yes=false
+  local has_password=false
+  while (($# > 0)); do
+    case "$1" in
+    --ram)
+      opt_ram="${2:-}"
+      shift 2
+      ;;
+    --cores)
+      opt_cores="${2:-}"
+      shift 2
+      ;;
+    --disk)
+      opt_disk="${2:-}"
+      shift 2
+      ;;
+    --username)
+      opt_username="${2:-}"
+      shift 2
+      ;;
+    --password)
+      opt_password="${2:-}"
+      has_password=true
+      shift 2
+      ;;
+    --yes | -y)
+      auto_yes=true
+      shift
+      ;;
+    *)
+      echo "Unknown install option: $1" >&2
+      exit 1
+      ;;
+    esac
+  done
+
   # Set up trap to handle Ctrl+C
   trap "echo ''; echo 'Installation cancelled by user'; exit 1" INT
 
@@ -1205,32 +1341,48 @@ EOF
   echo "  Total CPU Cores: $TOTAL_CORES"
   echo ""
 
-  RAM_OPTIONS=""
-  for size in 2 4 8 16 32 64; do
-    if ((size <= TOTAL_RAM_GB)); then
-      RAM_OPTIONS="$RAM_OPTIONS ${size}G"
+  if [[ -n $opt_ram ]]; then
+    valid_ram "$opt_ram" || {
+      echo "Invalid RAM: $opt_ram (expected e.g. 4G, 8G)" >&2
+      exit 1
+    }
+    SELECTED_RAM="$opt_ram"
+  else
+    RAM_OPTIONS=""
+    for size in 2 4 8 16 32 64; do
+      if ((size <= TOTAL_RAM_GB)); then
+        RAM_OPTIONS="$RAM_OPTIONS ${size}G"
+      fi
+    done
+
+    SELECTED_RAM=$(echo $RAM_OPTIONS | tr ' ' '\n' | gum choose --selected="4G" --header="$(omarchy-i18n windowsVm.ramHeader)")
+
+    # Check if user cancelled
+    if [[ -z $SELECTED_RAM ]]; then
+      echo "Installation cancelled by user"
+      exit 1
     fi
-  done
-
-  SELECTED_RAM=$(echo $RAM_OPTIONS | tr ' ' '\n' | gum choose --selected="4G" --header="$(omarchy-i18n windowsVm.ramHeader)")
-
-  # Check if user cancelled
-  if [[ -z $SELECTED_RAM ]]; then
-    echo "Installation cancelled by user"
-    exit 1
   fi
 
-  SELECTED_CORES=$(gum input --placeholder="$(omarchy-i18n windowsVm.coresPlaceholder "$TOTAL_CORES")" --value="2" --header="$(omarchy-i18n windowsVm.coresHeader)" --char-limit=2)
+  if [[ -n $opt_cores ]]; then
+    if ! valid_cores "$opt_cores" || ((opt_cores > TOTAL_CORES)); then
+      echo "Invalid CPU cores: $opt_cores (expected 1-$TOTAL_CORES)" >&2
+      exit 1
+    fi
+    SELECTED_CORES="$opt_cores"
+  else
+    SELECTED_CORES=$(gum input --placeholder="$(omarchy-i18n windowsVm.coresPlaceholder "$TOTAL_CORES")" --value="2" --header="$(omarchy-i18n windowsVm.coresHeader)" --char-limit=2)
 
-  # Check if user cancelled (Ctrl+C in gum input returns empty string)
-  if [[ -z $SELECTED_CORES ]]; then
-    echo "Installation cancelled by user"
-    exit 1
-  fi
+    # Check if user cancelled (Ctrl+C in gum input returns empty string)
+    if [[ -z $SELECTED_CORES ]]; then
+      echo "Installation cancelled by user"
+      exit 1
+    fi
 
-  if ! valid_cores "$SELECTED_CORES" || ((SELECTED_CORES > TOTAL_CORES)); then
-    echo "Invalid input. Using default: 2 cores"
-    SELECTED_CORES=2
+    if ! valid_cores "$SELECTED_CORES" || ((SELECTED_CORES > TOTAL_CORES)); then
+      echo "Invalid input. Using default: 2 cores"
+      SELECTED_CORES=2
+    fi
   fi
 
   AVAILABLE_SPACE=$(available_storage_gb) || {
@@ -1247,25 +1399,33 @@ EOF
     exit 1
   fi
 
-  DISK_OPTIONS=""
-  for size in 32 64 128 256 512; do
-    if ((size <= MAX_DISK_GB)); then
-      DISK_OPTIONS="$DISK_OPTIONS ${size}G"
+  if [[ -n $opt_disk ]]; then
+    valid_disk "$opt_disk" || {
+      echo "Invalid disk size: $opt_disk (expected e.g. 64G)" >&2
+      exit 1
+    }
+    SELECTED_DISK="$opt_disk"
+  else
+    DISK_OPTIONS=""
+    for size in 32 64 128 256 512; do
+      if ((size <= MAX_DISK_GB)); then
+        DISK_OPTIONS="$DISK_OPTIONS ${size}G"
+      fi
+    done
+
+    # Default to 64G if available, otherwise 32G
+    DEFAULT_DISK="64G"
+    if ! echo "$DISK_OPTIONS" | grep -q "64G"; then
+      DEFAULT_DISK="32G"
     fi
-  done
 
-  # Default to 64G if available, otherwise 32G
-  DEFAULT_DISK="64G"
-  if ! echo "$DISK_OPTIONS" | grep -q "64G"; then
-    DEFAULT_DISK="32G"
-  fi
+    SELECTED_DISK=$(echo $DISK_OPTIONS | tr ' ' '\n' | gum choose --selected="$DEFAULT_DISK" --header="$(omarchy-i18n windowsVm.diskHeader)")
 
-  SELECTED_DISK=$(echo $DISK_OPTIONS | tr ' ' '\n' | gum choose --selected="$DEFAULT_DISK" --header="$(omarchy-i18n windowsVm.diskHeader)")
-
-  # Check if user cancelled
-  if [[ -z $SELECTED_DISK ]]; then
-    echo "Installation cancelled by user"
-    exit 1
+    # Check if user cancelled
+    if [[ -z $SELECTED_DISK ]]; then
+      echo "Installation cancelled by user"
+      exit 1
+    fi
   fi
 
   # Extract just the number for prerequisite check
@@ -1275,26 +1435,43 @@ EOF
   check_prerequisites "$DISK_SIZE_NUM"
 
   # Prompt for username and password
-  USERNAME=$(gum input --placeholder="$(omarchy-i18n windowsVm.usernamePlaceholder docker)" --header="$(omarchy-i18n windowsVm.usernameHeader)")
-  if [[ -z $USERNAME ]]; then
-    USERNAME="docker"
-  fi
-  if ! valid_username "$USERNAME"; then
-    echo "Invalid username (use letters, digits, - or _, up to 20 chars). Using default: docker"
-    USERNAME="docker"
+  if [[ -n $opt_username ]]; then
+    valid_username "$opt_username" || {
+      echo "Invalid username: $opt_username" >&2
+      exit 1
+    }
+    USERNAME="$opt_username"
+  else
+    USERNAME=$(gum input --placeholder="$(omarchy-i18n windowsVm.usernamePlaceholder docker)" --header="$(omarchy-i18n windowsVm.usernameHeader)")
+    if [[ -z $USERNAME ]]; then
+      USERNAME="docker"
+    fi
+    if ! valid_username "$USERNAME"; then
+      echo "Invalid username (use letters, digits, - or _, up to 20 chars). Using default: docker"
+      USERNAME="docker"
+    fi
   fi
 
-  PASSWORD=$(gum input --placeholder="$(omarchy-i18n windowsVm.passwordPlaceholder admin)" --password --header="$(omarchy-i18n windowsVm.passwordHeader)")
-  if [[ -z $PASSWORD ]]; then
-    PASSWORD="admin"
-    PASSWORD_DISPLAY="(default)"
-  else
+  if $has_password; then
+    valid_password "$opt_password" || {
+      echo "Invalid password (printable characters, up to 64)." >&2
+      exit 1
+    }
+    PASSWORD="$opt_password"
     PASSWORD_DISPLAY="(user-defined)"
-  fi
-  if ! valid_password "$PASSWORD"; then
-    echo "Invalid password (printable characters, up to 64). Using default: admin"
-    PASSWORD="admin"
-    PASSWORD_DISPLAY="(default)"
+  else
+    PASSWORD=$(gum input --placeholder="$(omarchy-i18n windowsVm.passwordPlaceholder admin)" --password --header="$(omarchy-i18n windowsVm.passwordHeader)")
+    if [[ -z $PASSWORD ]]; then
+      PASSWORD="admin"
+      PASSWORD_DISPLAY="(default)"
+    else
+      PASSWORD_DISPLAY="(user-defined)"
+    fi
+    if ! valid_password "$PASSWORD"; then
+      echo "Invalid password (printable characters, up to 64). Using default: admin"
+      PASSWORD="admin"
+      PASSWORD_DISPLAY="(default)"
+    fi
   fi
 
   # Display configuration summary
@@ -1313,10 +1490,12 @@ EOF
     "Password:  $PASSWORD_DISPLAY"
 
   # Ask for confirmation
-  echo ""
-  if ! gum confirm --affirmative "$(omarchy-i18n common.yes)" --negative "$(omarchy-i18n common.no)" "$(omarchy-i18n windowsVm.proceed)"; then
-    echo "Installation cancelled by user"
-    exit 1
+  if ! $auto_yes; then
+    echo ""
+    if ! gum confirm --affirmative "$(omarchy-i18n common.yes)" --negative "$(omarchy-i18n common.no)" "$(omarchy-i18n windowsVm.proceed)"; then
+      echo "Installation cancelled by user"
+      exit 1
+    fi
   fi
 
   local tz
@@ -1357,14 +1536,17 @@ EOF
   echo "Opening browser to monitor installation..."
 
   # Open browser to monitor installation
-  sleep 3
-  xdg-open "http://127.0.0.1:8006"
+  if ! $auto_yes; then
+    sleep 3
+    xdg-open "http://127.0.0.1:8006"
+  fi
 
   echo ""
   echo "Installation is running in the background."
   echo "You can monitor progress at: http://127.0.0.1:8006"
   echo ""
   echo "Once finished, launch 'Windows' via Super + Space"
+  echo "Add seamless web apps with: omarchy windows vm webapp-install"
   echo ""
   echo "To stop the VM: omarchy-windows-vm stop"
   echo ""
@@ -1399,19 +1581,16 @@ remove_windows() {
   echo "Windows VM removal completed!"
 }
 
-launch_windows() {
-  KEEP_ALIVE=false
-  if [[ $1 = "--keep-alive" ]] || [[ $1 = "-k" ]]; then
-    KEEP_ALIVE=true
-  fi
-
+ensure_configured() {
   if ! migrate_legacy_compose; then
     if [[ ! -f $COMPOSE_FILE ]]; then
-      echo "Windows VM not configured. Please run: omarchy-windows-vm install"
+      echo "Windows VM not configured. Please run: omarchy-windows-vm install" >&2
       exit 1
     fi
   fi
+}
 
+load_rdp_credentials() {
   # RDP credentials come from the private per-user file. Fall back to the compose
   # only when it is readable (sudoless mode), reversing the writer's escaping.
   WIN_USER=$(read_credential USERNAME) || WIN_USER=""
@@ -1422,14 +1601,165 @@ launch_windows() {
   fi
   [[ -z $WIN_USER ]] && WIN_USER="docker"
   [[ -z $WIN_PASS ]] && WIN_PASS="admin"
+}
 
+prepare_krb5_config() {
+  # FreeRDP 3 tries Kerberos before NTLM for NLA, and krb5 ships /etc/krb5.conf
+  # as the MIT sample with default_realm = ATHENA.MIT.EDU. Every connect then
+  # goes looking for MIT's KDC: with internet up it fails fast, but off the
+  # network each attempt blocks ~23s and no RDP window is ever drawn. The VM
+  # authenticates against a local Windows account, so point FreeRDP at a
+  # realm-less config and let it fall straight through to NTLM.
+  local krb5_conf="$HOME/.config/windows/krb5.conf"
+  mkdir -p "$(dirname "$krb5_conf")"
+  if [[ ! -f $krb5_conf ]]; then
+    printf '[libdefaults]\n  dns_lookup_kdc = false\n  dns_lookup_realm = false\n' >"$krb5_conf"
+  fi
+  export KRB5_CONFIG="$krb5_conf"
+}
+
+detect_rdp_scale() {
+  command -v hyprctl >/dev/null 2>&1 || return 0
+  command -v jq >/dev/null 2>&1 || return 0
+  local hypr_scale scale_percent
+  hypr_scale=$(hyprctl monitors -j 2>/dev/null | jq -r '.[] | select (.focused == true) | .scale' 2>/dev/null) || return 0
+  [[ -n $hypr_scale ]] || return 0
+  scale_percent=$(awk -v s="$hypr_scale" 'BEGIN { print int(s * 100) }')
+  if ((scale_percent >= 170)); then
+    printf '/scale:180'
+  elif ((scale_percent >= 130)); then
+    printf '/scale:140'
+  fi
+}
+
+wait_for_rdp_port() {
+  command -v nc >/dev/null 2>&1 || return 0
+  local i
+  for ((i = 0; i < 60; i++)); do
+    if nc -z 127.0.0.1 3389 >/dev/null 2>&1; then
+      return 0
+    fi
+    sleep 1
+  done
+  echo "Timeout: Windows RDP port 3389 did not respond within 60 seconds" >&2
+  return 1
+}
+
+focus_existing_window() {
+  local wm_class="$1"
+  [[ -n $wm_class ]] || return 1
+  command -v hyprctl >/dev/null 2>&1 || return 1
+  command -v jq >/dev/null 2>&1 || return 1
+  local found
+  found=$(hyprctl clients -j 2>/dev/null | jq -r --arg cls "$wm_class" '.[] | select(.class == $cls) | .address' 2>/dev/null | head -n1) || return 1
+  [[ -n $found ]] || return 1
+  hyprctl dispatch focuswindow "class:^${wm_class}$" >/dev/null 2>&1 || return 1
+  return 0
+}
+
+safe_slug() {
+  printf '%s' "$1" |
+    tr '[:upper:]' '[:lower:]' |
+    sed -E 's/[^a-z0-9]+/-/g; s/^-+//; s/-+$//' |
+    cut -c1-60
+}
+
+desktop_string_escape() {
+  local value="$1"
+  value=${value//\\/\\\\}
+  value=${value//$'\t'/\\t}
+  value=${value//$'\r'/\\r}
+  value=${value//$'\n'/\\n}
+  [[ $value == " "* ]] && value="\\s${value# }"
+  printf '%s' "$value"
+}
+
+download_icon_to() {
+  local url="$1" dest="$2"
+  curl -fsSL --max-time 10 -o "$dest" "$url" 2>/dev/null &&
+    [[ -s $dest && $(file -b --mime-type "$dest") == image/* ]]
+}
+
+resolve_windows_app_icon() {
+  local icon_ref="$1" url="$2" slug="$3"
+  local icon_dir="$HOME/.local/share/icons/hicolor/256x256/apps"
+  local icon_name="windows-app-$slug"
+  mkdir -p "$icon_dir"
+
+  if [[ -n $icon_ref && -f $icon_ref ]]; then
+    local ext="${icon_ref##*.}"
+    [[ $ext == "$icon_ref" ]] && ext="png"
+    cp -- "$icon_ref" "$icon_dir/$icon_name.$ext"
+    gtk-update-icon-cache "$HOME/.local/share/icons/hicolor" &>/dev/null || true
+    printf '%s' "$icon_name"
+    return 0
+  fi
+
+  if [[ $icon_ref =~ ^https?:// ]]; then
+    if download_icon_to "$icon_ref" "$icon_dir/$icon_name.png"; then
+      gtk-update-icon-cache "$HOME/.local/share/icons/hicolor" &>/dev/null || true
+      printf '%s' "$icon_name"
+      return 0
+    fi
+  elif [[ -n $icon_ref ]]; then
+    printf '%s' "$icon_ref"
+    return 0
+  fi
+
+  if [[ -n $url ]]; then
+    local origin
+    origin=$(sed -E 's|^(https?://[^/]+).*|\1|' <<<"$url")
+    if download_icon_to "$origin/apple-touch-icon.png" "$icon_dir/$icon_name.png" ||
+      download_icon_to "https://www.google.com/s2/favicons?domain=${url}&sz=256" "$icon_dir/$icon_name.png"; then
+      gtk-update-icon-cache "$HOME/.local/share/icons/hicolor" &>/dev/null || true
+      printf '%s' "$icon_name"
+      return 0
+    fi
+  fi
+
+  printf 'windows'
+}
+
+write_desktop_entry_atomically() {
+  local path="$1" content="$2" dir staging_dir staged_file
+  dir=$(dirname -- "$path")
+  mkdir -p "$dir"
+  if [[ -L $path ]]; then
+    echo "Error: Refusing to overwrite a symlink: $path" >&2
+    return 1
+  fi
+  staging_dir=$(mktemp -d "$dir/.windows-app.XXXXXX") || return 1
+  staged_file="$staging_dir/launcher"
+  if ! printf '%s' "$content" >"$staged_file" ||
+    ! chmod 0755 "$staged_file" ||
+    ! mv -fT -- "$staged_file" "$path"; then
+    rm -f -- "$staged_file"
+    rmdir -- "$staging_dir" 2>/dev/null || true
+    return 1
+  fi
+  rmdir -- "$staging_dir" 2>/dev/null || true
+}
+
+start_and_wait_rdp() {
   echo "Starting Windows VM (this may prompt for authorization)..."
   if ! priv up_wait; then
-    echo "❌ Failed to start Windows VM!"
-    echo "   Try checking: omarchy-windows-vm status"
-    omarchy-notification-send -u critical "Windows VM" "$(omarchy-i18n windowsVm.failed)"
+    echo "❌ Failed to start Windows VM!" >&2
+    echo "   Try checking: omarchy-windows-vm status" >&2
+    omarchy-notification-send -u critical "Windows VM" "$(omarchy-i18n windowsVm.failed)" 2>/dev/null || true
     exit 1
   fi
+  wait_for_rdp_port || exit 1
+}
+
+launch_windows() {
+  KEEP_ALIVE=false
+  if [[ ${1:-} = "--keep-alive" ]] || [[ ${1:-} = "-k" ]]; then
+    KEEP_ALIVE=true
+  fi
+
+  ensure_configured
+  load_rdp_credentials
+  start_and_wait_rdp
 
   # Build the connection info
   if [[ $KEEP_ALIVE = "true" ]]; then
@@ -1448,32 +1778,11 @@ To stop: omarchy-windows-vm stop"
     "" \
     "$LIFECYCLE"
 
-  # FreeRDP 3 tries Kerberos before NTLM for NLA, and krb5 ships /etc/krb5.conf
-  # as the MIT sample with default_realm = ATHENA.MIT.EDU. Every connect then
-  # goes looking for MIT's KDC: with internet up it fails fast, but off the
-  # network each attempt blocks ~23s and no RDP window is ever drawn. The VM
-  # authenticates against a local Windows account, so point FreeRDP at a
-  # realm-less config and let it fall straight through to NTLM.
-  KRB5_CONF="$HOME/.config/windows/krb5.conf"
-  mkdir -p "$(dirname "$KRB5_CONF")"
-  if [[ ! -f $KRB5_CONF ]]; then
-    printf '[libdefaults]\n  dns_lookup_kdc = false\n  dns_lookup_realm = false\n' >"$KRB5_CONF"
-  fi
-  export KRB5_CONFIG="$KRB5_CONF"
+  prepare_krb5_config
+  local rdp_scale
+  rdp_scale=$(detect_rdp_scale)
 
-  # Detect display scale from Hyprland
-  HYPR_SCALE=$(hyprctl monitors -j | jq -r '.[] | select (.focused == true) | .scale')
-  SCALE_PERCENT=$(echo "$HYPR_SCALE" | awk '{print int($1 * 100)}')
-
-  RDP_SCALE=""
-  if ((SCALE_PERCENT >= 170)); then
-    RDP_SCALE="/scale:180"
-  elif ((SCALE_PERCENT >= 130)); then
-    RDP_SCALE="/scale:140"
-  fi
-  # If scale is less than 130%, don't set any scale (use default 100)
-
-  RDP_ARGS=(
+  local -a rdp_args=(
     "/u:$WIN_USER"
     "/p:$WIN_PASS"
     /v:127.0.0.1:3389
@@ -1487,8 +1796,8 @@ To stop: omarchy-windows-vm stop"
     /gfx:AVC444
     /floatbar:sticky:off,default:visible,show:fullscreen
   )
-  if [[ -n $RDP_SCALE ]]; then
-    RDP_ARGS+=("$RDP_SCALE")
+  if [[ -n $rdp_scale ]]; then
+    rdp_args+=("$rdp_scale")
   fi
 
   # Connect with RDP in fullscreen (auto-detects resolution). The arguments go
@@ -1496,8 +1805,8 @@ To stop: omarchy-windows-vm stop"
   # world-readable, so passing the VM password as /p:"$WIN_PASS" would show it
   # to every other user on the machine for as long as the session is open.
   # /args-from must stay the only argument here — FreeRDP rejects it outright
-  # when it is combined with any other, so new flags belong in RDP_ARGS above.
-  printf '%s\n' "${RDP_ARGS[@]}" | xfreerdp3 /args-from:stdin
+  # when it is combined with any other, so new flags belong in rdp_args above.
+  printf '%s\n' "${rdp_args[@]}" | "$RDP_BIN" /args-from:stdin
 
   # After RDP closes, stop the container unless --keep-alive was specified
   if [[ $KEEP_ALIVE = "false" ]]; then
@@ -1514,6 +1823,267 @@ To stop: omarchy-windows-vm stop"
     echo "RDP session closed. Windows VM is still running."
     echo "To stop it: omarchy-windows-vm stop"
   fi
+}
+
+app_windows() {
+  local program="${1:-}" app_args="" app_name="" wm_class="" stop_on_close=false
+  if [[ -z $program ]]; then
+    echo "Usage: omarchy-windows-vm app <program> [--args <args>] [--name <title>] [--class <wm-class>] [--stop-on-close]" >&2
+    exit 1
+  fi
+  shift
+
+  while (($# > 0)); do
+    case "$1" in
+    --args)
+      app_args="${2:-}"
+      shift 2
+      ;;
+    --name)
+      app_name="${2:-}"
+      shift 2
+      ;;
+    --class)
+      wm_class="${2:-}"
+      shift 2
+      ;;
+    --stop-on-close)
+      stop_on_close=true
+      shift
+      ;;
+    *)
+      echo "Unknown app option: $1" >&2
+      exit 1
+      ;;
+    esac
+  done
+
+  if [[ -n $wm_class ]] && focus_existing_window "$wm_class"; then
+    return 0
+  fi
+
+  ensure_configured
+  load_rdp_credentials
+  start_and_wait_rdp
+  prepare_krb5_config
+
+  # Commas separate fields inside FreeRDP's /app:option=val,... syntax.
+  local safe_program="${program//,/}"
+  local safe_name="${app_name//,/}"
+  local app_spec="program:${safe_program}"
+  [[ -n $app_args ]] && app_spec+=",cmd:${app_args}"
+  [[ -n $safe_name ]] && app_spec+=",name:${safe_name}"
+
+  local rdp_scale
+  rdp_scale=$(detect_rdp_scale)
+
+  local -a rdp_args=(
+    "/u:$WIN_USER"
+    "/p:$WIN_PASS"
+    /v:127.0.0.1:3389
+    /sound
+    /microphone
+    /clipboard
+    /cert:ignore
+    /gfx:AVC444
+    "/app:${app_spec}"
+  )
+  [[ -n $wm_class ]] && rdp_args+=("/wm-class:${wm_class}")
+  [[ -n $app_name ]] && rdp_args+=("/title:${app_name}")
+  [[ -n $rdp_scale ]] && rdp_args+=("$rdp_scale")
+
+  printf '%s\n' "${rdp_args[@]}" | "$RDP_BIN" /args-from:stdin
+
+  if $stop_on_close; then
+    priv down || echo "⚠️  Could not stop the Windows VM. Stop it with: omarchy-windows-vm stop" >&2
+  fi
+}
+
+webapp_windows() {
+  local url="${1:-}" app_name="" slug="" browser="edge" wm_class="" stop_on_close=false
+  if [[ -z $url ]]; then
+    echo "Usage: omarchy-windows-vm webapp <url> [--name <title>] [--slug <slug>] [--browser edge|chrome] [--class <wm-class>] [--stop-on-close]" >&2
+    exit 1
+  fi
+  shift
+
+  while (($# > 0)); do
+    case "$1" in
+    --name)
+      app_name="${2:-}"
+      shift 2
+      ;;
+    --slug)
+      slug="${2:-}"
+      shift 2
+      ;;
+    --browser)
+      browser="${2:-}"
+      shift 2
+      ;;
+    --class)
+      wm_class="${2:-}"
+      shift 2
+      ;;
+    --stop-on-close)
+      stop_on_close=true
+      shift
+      ;;
+    *)
+      echo "Unknown webapp option: $1" >&2
+      exit 1
+      ;;
+    esac
+  done
+
+  valid_http_url "$url" || {
+    echo "Error: URL must be http(s) without whitespace: $url" >&2
+    exit 1
+  }
+  valid_browser "$browser" || {
+    echo "Error: browser must be 'edge' or 'chrome': $browser" >&2
+    exit 1
+  }
+
+  if [[ -z $slug ]]; then
+    local host
+    host=$(sed -E 's|^https?://([^/:?#]+).*|\1|' <<<"$url")
+    slug=$(safe_slug "${app_name:-$host}")
+  fi
+  valid_slug "$slug" || {
+    echo "Error: invalid slug: $slug" >&2
+    exit 1
+  }
+  [[ -n $wm_class ]] || wm_class="omarchy-win-$slug"
+  [[ -n $app_name ]] || app_name="$slug"
+
+  ensure_configured
+  load_rdp_credentials
+
+  local program
+  if [[ $browser == "chrome" ]]; then
+    program='C:\Program Files\Google\Chrome\Application\chrome.exe'
+  else
+    program='C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe'
+  fi
+
+  local safe_url="${url//,/%2C}"
+  local app_args="--app=${safe_url} --user-data-dir=C:\\Users\\${WIN_USER}\\AppData\\Local\\OmarchyWebApps\\${slug} --no-first-run"
+  local -a extra=(--args "$app_args" --name "$app_name" --class "$wm_class")
+  $stop_on_close && extra+=(--stop-on-close)
+
+  app_windows "$program" "${extra[@]}"
+}
+
+webapp_install_windows() {
+  local name="${1:-}" url="${2:-}" icon_ref="${3:-}" browser="${4:-edge}"
+
+  if [[ -z $name ]]; then
+    name=$(gum input --prompt "Name> " --placeholder "Vodafone TV (Windows)")
+  fi
+  if [[ -z $url ]]; then
+    url=$(gum input --prompt "URL> " --placeholder "https://tv.vodafone.pt/")
+  fi
+  if (($# < 4)); then
+    browser=$(printf 'edge\nchrome\n' | gum choose --selected="edge" --header="Browser inside Windows:")
+  fi
+
+  [[ -n $name ]] || { echo "Error: name cannot be empty" >&2; exit 1; }
+  if [[ ! $url =~ ^[a-zA-Z][a-zA-Z0-9+.-]*: ]]; then
+    url="https://$url"
+  fi
+  valid_http_url "$url" || {
+    echo "Error: URL must be http(s) without whitespace: $url" >&2
+    exit 1
+  }
+  valid_browser "$browser" || {
+    echo "Error: browser must be 'edge' or 'chrome': $browser" >&2
+    exit 1
+  }
+
+  local slug wm_class icon_value desktop_file exec_line entry
+  slug=$(safe_slug "$name")
+  valid_slug "$slug" || {
+    echo "Error: could not derive a valid slug from name: $name" >&2
+    exit 1
+  }
+  wm_class="omarchy-win-$slug"
+  icon_value=$(resolve_windows_app_icon "$icon_ref" "$url" "$slug")
+  desktop_file="$HOME/.local/share/applications/windows-webapp-$slug.desktop"
+  exec_line="omarchy-launch-app -- omarchy-windows-vm webapp \"$url\" --name \"$name\" --slug \"$slug\" --browser \"$browser\" --class \"$wm_class\""
+
+  entry="[Desktop Entry]
+Version=1.0
+Name=$(desktop_string_escape "$name")
+Comment=$(desktop_string_escape "$name (Windows RemoteApp)")
+Exec=$(desktop_string_escape "$exec_line")
+Terminal=false
+Type=Application
+Icon=$(desktop_string_escape "$icon_value")
+StartupNotify=true
+StartupWMClass=$(desktop_string_escape "$wm_class")
+Categories=Network;WebBrowser;Virtualization;
+"
+  write_desktop_entry_atomically "$desktop_file" "$entry" || exit 1
+  echo "Installed Windows web app: $desktop_file"
+}
+
+app_install_windows() {
+  local name="${1:-}" program="${2:-}" app_args="${3:-}" icon_ref="${4:-}"
+
+  if [[ -z $name ]]; then
+    name=$(gum input --prompt "Name> " --placeholder "Notepad")
+  fi
+  if [[ -z $program ]]; then
+    program=$(gum input --prompt "Windows executable> " --placeholder 'C:\Windows\notepad.exe')
+  fi
+  [[ -n $name && -n $program ]] || {
+    echo "Error: name and Windows executable are required" >&2
+    exit 1
+  }
+
+  local slug wm_class icon_value desktop_file exec_line entry
+  slug=$(safe_slug "$name")
+  valid_slug "$slug" || {
+    echo "Error: could not derive a valid slug from name: $name" >&2
+    exit 1
+  }
+  wm_class="omarchy-win-$slug"
+  icon_value=$(resolve_windows_app_icon "$icon_ref" "" "$slug")
+  desktop_file="$HOME/.local/share/applications/windows-app-$slug.desktop"
+  exec_line="omarchy-launch-app -- omarchy-windows-vm app \"$program\" --name \"$name\" --class \"$wm_class\""
+  if [[ -n $app_args ]]; then
+    exec_line+=" --args \"$app_args\""
+  fi
+
+  entry="[Desktop Entry]
+Version=1.0
+Name=$(desktop_string_escape "$name")
+Comment=$(desktop_string_escape "$name (Windows RemoteApp)")
+Exec=$(desktop_string_escape "$exec_line")
+Terminal=false
+Type=Application
+Icon=$(desktop_string_escape "$icon_value")
+StartupNotify=true
+StartupWMClass=$(desktop_string_escape "$wm_class")
+Categories=System;Virtualization;
+"
+  write_desktop_entry_atomically "$desktop_file" "$entry" || exit 1
+  echo "Installed Windows app: $desktop_file"
+}
+
+setup_remoteapp_windows() {
+  local dest="$HOME/Windows/omarchy-setup"
+  [[ -f $OEM_DIR/install.bat && -f $OEM_DIR/remoteapp.reg ]] || {
+    echo "Error: OEM RemoteApp files not found in $OEM_DIR" >&2
+    exit 1
+  }
+  mkdir -p "$dest"
+  cp -- "$OEM_DIR/install.bat" "$OEM_DIR/remoteapp.reg" "$dest/"
+  echo "Copied RemoteApp setup files to $dest"
+  echo ""
+  echo "Inside your Windows VM, open an Administrator Command Prompt and run:"
+  echo '  \\host.lan\Data\omarchy-setup\install.bat'
 }
 
 stop_windows() {
@@ -1572,11 +2142,17 @@ show_usage() {
   echo "Usage: omarchy-windows-vm [command] [options]"
   echo ""
   echo "Commands:"
-  echo "  install              Install and configure Windows VM"
+  echo "  install [options]    Install and configure Windows VM"
+  echo "                       Options: --ram --cores --disk --username --password --yes"
   echo "  remove               Remove Windows VM and optionally its data"
   echo "  launch [options]     Start Windows VM (if needed) and connect via RDP"
   echo "                       Options:"
   echo "                         --keep-alive, -k   Keep VM running after RDP closes"
+  echo "  app <exe> [options]  Launch a Windows program seamlessly via RemoteApp"
+  echo "  webapp <url> [opts]  Open a URL in Windows Edge/Chrome via RemoteApp"
+  echo "  webapp-install       Create a launcher entry for a Windows web app"
+  echo "  app-install          Create a launcher entry for a Windows RemoteApp"
+  echo "  setup-remoteapp      Copy RemoteApp setup files into ~/Windows"
   echo "  stop                 Stop the running Windows VM"
   echo "  status               Show current VM status"
   echo "  help                 Show this help message"
@@ -1604,13 +2180,28 @@ __priv)
   with_vm_lock "__priv_${action}" "$@"
   ;;
 install)
-  install_windows
+  install_windows "${@:2}"
   ;;
 remove)
   remove_windows
   ;;
 launch | start)
-  launch_windows "$2"
+  launch_windows "${2:-}"
+  ;;
+app)
+  app_windows "${@:2}"
+  ;;
+webapp)
+  webapp_windows "${@:2}"
+  ;;
+webapp-install)
+  webapp_install_windows "${@:2}"
+  ;;
+app-install)
+  app_install_windows "${@:2}"
+  ;;
+setup-remoteapp)
+  setup_remoteapp_windows
   ;;
 stop | down)
   stop_windows

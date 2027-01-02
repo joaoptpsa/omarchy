@@ -73,6 +73,8 @@ write 4G 2 64G alice s3cret Europe/Copenhagen
 resolve_caller
 [[ -f $COMPOSE ]] || fail "writer produced a compose file"
 grep -q 'image: dockurr/windows' "$COMPOSE" || fail "image is pinned"
+grep -q 'BOOT_MODE: "windows_secure"' "$COMPOSE" || fail "secure boot and TPM are enabled"
+grep -q 'VM: "N"' "$COMPOSE" || fail "hypervisor bit is hidden"
 grep -q -- '- NET_ADMIN' "$COMPOSE" || fail "cap_add is pinned"
 grep -q -- "- $EXPECTED_STORAGE:/storage" "$COMPOSE" || fail "storage uses the protected anchor"
 grep -q -- "- $EXPECTED_SHARED:/shared" "$COMPOSE" || fail "shared uses the protected anchor"
@@ -510,3 +512,49 @@ df() {
 unset -f df
 [[ $(cat "$df_log") == "$external_storage" ]] || fail "free-space used home filesystem"
 pass "disk-space checks follow the storage symlink target"
+
+# Hardened SMBIOS sanitization strips unsafe characters and skips placeholders.
+reset_case
+prepare_user_mount_sources
+fake_dmi="$TMPDIR/dmi"
+fake_oem="$TMPDIR/oem"
+mkdir -m 0755 -p "$fake_dmi" "$fake_oem"
+printf 'American Megatrends, LLC.\n' >"$fake_dmi/bios_vendor"
+printf 'Default string\n' >"$fake_dmi/product_name"
+printf 'Micro-Star International Co.; Ltd.\n' >"$fake_dmi/sys_vendor"
+printf 'PRO Z690-A WIFI (MS-7D25)\n' >"$fake_dmi/board_name"
+printf '@echo off\r\n' >"$fake_oem/install.bat"
+DMI_DIR="$fake_dmi"
+OEM_DIR="$fake_oem"
+write 8G 4 64G hardened pw UTC
+grep -q 'BOOT_MODE: "windows_secure"' "$COMPOSE" || fail "missing windows_secure boot mode"
+grep -q 'VM: "N"' "$COMPOSE" || fail "missing VM=N hypervisor hiding"
+grep -q 'vendor=American_Megatrends_LLC.' "$COMPOSE" || fail "SMBIOS bios_vendor not sanitized: $(grep ARGUMENTS "$COMPOSE")"
+grep -q 'manufacturer=Micro-Star_International_Co._Ltd.' "$COMPOSE" || fail "SMBIOS sys_vendor not sanitized: $(grep ARGUMENTS "$COMPOSE")"
+grep -q 'product=PRO_Z690-A_WIFI_MS-7D25' "$COMPOSE" || fail "SMBIOS board_name not sanitized: $(grep ARGUMENTS "$COMPOSE")"
+grep -q 'Default_string' "$COMPOSE" && fail "SMBIOS placeholder leaked into compose"
+grep -q -- "- $OEM_DIR:/oem:ro" "$COMPOSE" || fail "read-only OEM mount missing"
+assert_mounts_safe || fail "verified read-only OEM mount rejected"
+sed -i "s|$OEM_DIR:/oem:ro|$OEM_DIR:/oem:rw|" "$COMPOSE"
+assert_mounts_safe 2>/dev/null && fail "writable OEM mount accepted"
+sed -i "s|$OEM_DIR:/oem:rw|/etc:/oem:ro|" "$COMPOSE"
+assert_mounts_safe 2>/dev/null && fail "unexpected OEM mount source accepted"
+sed -i "s|/etc:/oem:ro|$OEM_DIR:/oem:ro|" "$COMPOSE"
+chmod 0777 "$fake_oem"
+assert_mounts_safe 2>/dev/null && fail "world-writable OEM dir accepted"
+chmod 0755 "$fake_oem"
+pass "SMBIOS sanitization and read-only OEM mount validation fail closed"
+
+# webapp-install writes a valid desktop launcher and rejects unsafe URLs.
+webapp_install_windows "Vodafone TV (Windows)" "https://tv.vodafone.pt/" "vodafone" "edge" >/dev/null
+win_desktop="$HOME/.local/share/applications/windows-webapp-vodafone-tv-windows.desktop"
+[[ -f $win_desktop ]] || fail "webapp-install did not create desktop entry"
+grep -q '^StartupWMClass=omarchy-win-vodafone-tv-windows$' "$win_desktop" || fail "webapp-install missing StartupWMClass"
+grep -q 'webapp "https://tv.vodafone.pt/"' "$win_desktop" || fail "webapp-install missing URL"
+if (webapp_install_windows "Bad" "javascript:alert(1)" "windows" "edge") >/dev/null 2>&1; then
+  fail "webapp-install accepted non-http URL"
+fi
+if (webapp_install_windows "Bad" "https://example.com/a b" "windows" "edge") >/dev/null 2>&1; then
+  fail "webapp-install accepted URL with whitespace"
+fi
+pass "webapp-install writes desktop entries and rejects unsafe URLs"
