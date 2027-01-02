@@ -81,7 +81,7 @@ DESKTOP
 cat >"$tmp_dir/data/applications/windows-webapp-vodafone-tv.desktop" <<'DESKTOP'
 [Desktop Entry]
 Name=Vodafone TV (Windows)
-Exec=omarchy-launch-app -- omarchy-windows-vm webapp "https://tv.vodafone.pt/" --slug "vodafone-tv"
+Exec=uwsm-app -- omarchy-windows-vm webapp "https://tv.vodafone.pt/" --slug "vodafone-tv"
 DESKTOP
 
 export TEST_LOG="$tmp_dir/log"
