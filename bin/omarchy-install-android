@@ -204,6 +204,44 @@ if omarchy-cmd-present waydroid-nvidia-setup; then
   sudo waydroid-nvidia-setup
 fi
 
+# Keep NVIDIA windowing properties in waydroid.cfg so waydroid upgrade writes
+# them into waydroid_base.prop instead of reverting to subsurface mode.
+persist_nvidia_window_props() {
+  local changed
+  changed=$(sudo python3 -I - <<'EOF'
+import configparser
+
+path = "/var/lib/waydroid/waydroid.cfg"
+cfg = configparser.ConfigParser()
+cfg.optionxform = str
+cfg.read(path)
+if not cfg.has_section("properties"):
+    cfg.add_section("properties")
+desired = {
+    "persist.waydroid.multi_windows": "false",
+    "persist.waydroid.use_subsurface": "false",
+}
+dirty = False
+for key, value in desired.items():
+    if cfg["properties"].get(key) != value:
+        cfg["properties"][key] = value
+        dirty = True
+if dirty:
+    with open(path, "w") as f:
+        cfg.write(f)
+    print("changed")
+EOF
+)
+  if [[ $changed == "changed" ]]; then
+    stop_android
+    sudo waydroid upgrade --offline >/dev/null
+  fi
+}
+
+if omarchy-cmd-present waydroid-nvidia-setup; then
+  persist_nvidia_window_props
+fi
+
 if omarchy-hw-x86 && ! arm_translation_present; then
   echo -e "\nAdding Google's ARM translator for apps built only for phones (about 1.4 GB download)..."
   stop_android
