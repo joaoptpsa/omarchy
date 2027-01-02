@@ -1,0 +1,18 @@
+Windows Registry Editor Version 5.00
+
+; Allow launching any Windows program seamlessly via RDP RemoteApp (FreeRDP /app:...)
+[HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Terminal Server\TSAppAllowList]
+"fDisabledAllowList"=dword:00000001
+
+[HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services]
+"fAllowUnlistedRemotePrograms"=dword:00000001
+"fAllowToRunApp"=dword:00000001
+"KeepAliveEnable"=dword:00000001
+
+; Keep Edge and Chrome clean when opened in --app=<url> RemoteApp mode
+[HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Microsoft\Edge]
+"HideFirstRunExperience"=dword:00000001
+"DefaultBrowserSettingEnabled"=dword:00000000
+
+[HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Google\Chrome]
+"HideFirstRunExperience"=dword:00000001

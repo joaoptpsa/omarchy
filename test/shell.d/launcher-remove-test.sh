@@ -78,6 +78,12 @@ Name=Example TV
 Exec=waydroid app launch com.example.tv
 DESKTOP
 
+cat >"$tmp_dir/data/applications/windows-webapp-vodafone-tv.desktop" <<'DESKTOP'
+[Desktop Entry]
+Name=Vodafone TV (Windows)
+Exec=omarchy-launch-app -- omarchy-windows-vm webapp "https://tv.vodafone.pt/" --slug "vodafone-tv"
+DESKTOP
+
 export TEST_LOG="$tmp_dir/log"
 export PATH="$tmp_dir/bin:$PATH"
 export XDG_DATA_HOME="$tmp_dir/data"
@@ -128,6 +134,11 @@ pass "launcher remove uninstalls the Android app behind a launcher"
 mapfile -t lines <"$TEST_LOG"
 
 # Traversal or option-shaped desktop IDs must be rejected before resolving paths.
+win_webapp_output="$("$ROOT/bin/omarchy-remove-launcher-entry" windows-webapp-vodafone-tv.desktop "Vodafone TV (Windows)")"
+[[ -z $win_webapp_output ]] || fail "launcher remove deletes Windows web app desktop files without a terminal" "$win_webapp_output"
+[[ ! -e $tmp_dir/data/applications/windows-webapp-vodafone-tv.desktop ]] || fail "launcher remove deletes Windows web app desktop files"
+pass "launcher remove deletes Windows web app desktop files"
+
 cat >"$tmp_dir/data/escaped.desktop" <<'DESKTOP'
 [Desktop Entry]
 Name=Escaped

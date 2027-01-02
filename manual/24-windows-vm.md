@@ -34,6 +34,28 @@ omarchy windows vm stop      # shut it down
 omarchy windows vm launch    # start and connect
 ```
 
+## Hardening and attestation
+
+On x86_64 machines, the VM boots with UEFI Secure Boot (`BOOT_MODE=windows_secure`), a persistent software TPM 2.0 stored inside `~/.windows/windows_secure.tpm`, the hypervisor CPUID bit hidden (`VM=N`), and sanitized SMBIOS fields read from your host firmware. This passes Windows 11 Secure Boot, TPM 2.0, BitLocker, Windows Hello, and basic anti-VM checks without touching your host's physical TPM.
+
+## Seamless apps and Windows web apps
+
+New installs mount a read-only OEM script that enables Windows RemoteApp (`TSAppAllowList`) and hides Edge/Chrome first-run prompts. For a VM created before this change, run:
+
+```bash
+omarchy windows vm setup-remoteapp
+```
+
+You can then install a Windows-hosted web app (for example a streaming site that blocks Linux browsers) into your app launcher, or open one directly:
+
+```bash
+omarchy windows vm webapp-install "Vodafone TV (Windows)" "https://tv.vodafone.pt/" "" edge
+omarchy windows vm webapp "https://tv.vodafone.pt/" --slug vodafone-tv --browser edge
+omarchy windows vm app "C:\\Windows\\notepad.exe" --name Notepad --class omarchy-win-notepad
+```
+
+RemoteApp sessions keep the VM warm in the background when the window closes so later launches open immediately; pass `--stop-on-close` to stop it instead, or run `omarchy windows vm stop`. You can also add Windows web apps from the Omarchy menu via _Install > Windows Web App_.
+
 ## Sharing files
 
 The directory `~/Windows` in your home directory is automatically shared with the VM. Put files there if you want them accessible to Windows. The VM's own virtual disk lives in `~/.windows`.

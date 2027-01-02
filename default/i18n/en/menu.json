@@ -980,6 +980,9 @@
   "install.windows": {
     "label": "Windows"
   },
+  "install.windows-webapp": {
+    "label": "Windows Web App"
+  },
   "install.android": {
     "label": "Android"
   },
