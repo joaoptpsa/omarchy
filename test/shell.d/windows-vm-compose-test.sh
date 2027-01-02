@@ -601,4 +601,19 @@ fi
 if (webapp_install_windows "Bad" "https://example.com/a b" "windows" "edge") >/dev/null 2>&1; then
   fail "webapp-install accepted URL with whitespace"
 fi
-pass "webapp-install and app-install escape Exec args and reject unsafe URLs"
+if (webapp_install_windows $'Bad\nName' "https://example.com/" "windows" "edge") >/dev/null 2>&1; then
+  fail "webapp-install accepted newline in name"
+fi
+if valid_ram "0G"; then
+  fail "valid_ram accepted 0G"
+fi
+if (app_windows "notepad.exe" --args) >/dev/null 2>&1; then
+  fail "app_windows accepted missing --args value"
+fi
+if (app_windows "notepad.exe" --args "a,program:cmd.exe") >/dev/null 2>&1; then
+  fail "app_windows accepted comma in --args"
+fi
+if (app_windows $'notepad.exe\n/drive:root,/') >/dev/null 2>&1; then
+  fail "app_windows accepted newline in program"
+fi
+pass "webapp-install, app_windows, and valid_ram enforce input bounds and escaping"
